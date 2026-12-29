@@ -1,0 +1,6 @@
+{
+  "name": "Baby AI",
+  "description": "Offline-first personal smart assistant for Rehman with Urdu, Roman Urdu, and English voice support, local notes, reminders, mobile commands, and optional AI Brain.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
