@@ -101,41 +101,40 @@ object OfflineAssistantEngine {
         // 9. Educational Knowledge Base
         buildEducationalAnswer(lower, lang)?.let { return it }
 
-        // 10. Helpful Offline Assistant Summary & Structured Guidance (Honest, no fake cloud claims!)
+        // 10. Honest offline fallback explaining when internet is required for live conversational AI
         return when (lang) {
             DetectedLang.URDU -> """
-                جی $userName، میں ابھی 100% آف لائن موڈ میں ہوں اور انٹرنیٹ استعمال نہیں کر رہی۔
+                جی $userName، ابھی انٹرنیٹ بند ہے یا آف لائن موڈ آن ہے۔
                 
-                آپ کے سوال "$text" کے لیے میں یہ آف لائن کام فوراً کر سکتی ہوں:
-                • YouTube اسکرپٹ، ہکس اور تھمب نیل آئیڈیاز
-                • ویڈیو ایڈیٹنگ ورک فلو اور پرامپٹ رائٹنگ
-                • کوٹلن/پائیتھون کوڈ بلیو پرنٹس اور اینڈرائیڈ ٹربل شوٹنگ
-                • کیلکولیٹر، یونٹ کنورژن (km/miles, kg/lbs, C/F, GB/MB)
-                • نوٹس، ٹاسکس، ریمائنڈر، الارم، ایپس اور سیٹنگز
+                سچ بتاؤں تو میرے پاس فون کے اندر فل لوکل AI ماڈل (GGUF) ابھی انٹیگریٹ نہیں ہے، اس لیے "$text" جیسے عام سوالات کے ذہین اور مکمل جوابات کے لیے **انٹرنیٹ آن کر کے آن لائن AI موڈ** استعمال کریں۔
                 
-                نوٹ: مکمل اوپن اینڈڈ LLM جوابات کے لیے یا تو سیٹنگز میں لوکل GGUF ماڈل رن ٹائم درکار ہے یا ضرورت پر Online AI آن کر سکتے ہیں۔
+                بنا انٹرنیٹ کے آپ یہ کام فوراً کر سکتے ہیں:
+                • وقت، تاریخ، کیلکولیٹر اور یونٹ کنورژن (km/miles, kg/lbs, C/F, GB/MB)
+                • نوٹس، ٹاسکس، ریمائنڈر، الارم، ٹائمر اور میموری
+                • فلیش لائٹ، والیوم، ایپس، سیٹنگز اور لوکل فائل تلاش
+                • YouTube / ایڈیٹنگ / پرامپٹ / کوڈ اور اینڈرائیڈ فکس گائیڈز
             """.trimIndent()
             DetectedLang.ROMAN_URDU -> """
-                Ji $userName, main abhi 100% offline mode mein hoon (bina internet ke).
+                Ji $userName, abhi internet band hai ya Offline Mode on hai.
                 
-                "$text" ke liye aap ye offline tools try karein:
-                • YouTube Ideas / Hooks: likhein "youtube ideas for <topic>"
-                • Video Editing Plan: likhein "video editing tips for <topic>"
-                • Prompt Writer: likhein "write prompt for <topic>"
-                • Short Script / Story: likhein "write script about <topic>"
-                • Code Snippets: likhein "kotlin compose button code" ya "python code"
-                • Android Fix: likhein "battery drain", "phone lag", ya "storage full"
-                • Quick Utilities: math, km to miles, kg to lb, notes, reminders, alarms, apps & settings!
+                Imandari se bataoon to abhi phone ke andar full local LLM model (.gguf) running nahi hai, is liye "$text" jaise sawalon ke smart aur tafseeli jawab ke liye **internet on karke Online AI** use karein.
+                
+                Bina internet ke ye cheezein foran kaam karti hain:
+                • Waqt, tareekh, calculator aur unit conversion (km/miles, kg/lbs, C/F)
+                • Notes, tasks, reminders, alarms, timers aur local memory
+                • Flashlight, volume, apps, settings aur file picker
+                • YouTube / editing / prompt / code aur Android troubleshooting guides
             """.trimIndent()
             DetectedLang.ENGLISH -> """
-                I'm working 100% offline right now, $userName. While I don't have a bundled local LLM for arbitrary essays, my built-in Offline Brain handles:
-                • YouTube hooks, titles & outlines — try "youtube ideas for <topic>"
-                • Video editing workflows — try "video editing plan for <topic>"
-                • Prompt blueprints — try "write prompts for <topic>"
-                • 60-second stories & scripts — try "write script about <topic>"
-                • Code templates — try "kotlin compose button code" or "python script"
-                • Android troubleshooting — try "battery drain", "phone lag", or "offline urdu voice"
-                • Unit conversion (km to miles, kg to lb, C to F, GB to MB), math, notes, reminders, alarms, apps & settings.
+                Internet is currently off or Offline-Only Mode is enabled, $userName.
+                
+                To be completely transparent: a full local LLM runtime (.gguf/.task) is not bundled inside this APK, so open-ended conversational answers like "$text" require an **internet connection with Online AI Mode**.
+                
+                While offline, these built-in features still work right now:
+                • Time, date, calculator & unit conversions (km/miles, kg/lbs, C/F, GB/MB)
+                • Notes, tasks, reminders, alarms, timers & local memory
+                • Flashlight, volume, app launching, settings & safe file picker
+                • Offline YouTube, editing, prompt, script, code & Android troubleshooting guides
             """.trimIndent()
         }
     }

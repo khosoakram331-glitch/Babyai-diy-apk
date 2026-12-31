@@ -202,7 +202,208 @@ class BabyAiLogicTest {
                 existingTasks = emptyList()
             )
             assertTrue("Expected Handled for '$query'", out is CommandOutcome.Handled)
-            assertEquals("Mujhe Rehman ne banaya hai.", (out as CommandOutcome.Handled).reply)
+            assertEquals("Mujhe Rehman Khosa ne banaya hai.", (out as CommandOutcome.Handled).reply)
         }
+    }
+
+    @Test
+    fun sanitizeHistoryForChat_dropsLeadingModelSystemErrorsAndDuplicateCurrentPrompt() {
+        val raw = listOf(
+            com.example.data.local.ChatMessageEntity(id = 1, role = "assistant", text = "Welcome!", source = "offline_cmd"),
+            com.example.data.local.ChatMessageEntity(id = 2, role = "user", text = "سلام", source = "user"),
+            com.example.data.local.ChatMessageEntity(id = 3, role = "assistant", text = "Error happened", source = "system_info"),
+            com.example.data.local.ChatMessageEntity(id = 4, role = "user", text = "کیسی ہو؟", source = "user"),
+            com.example.data.local.ChatMessageEntity(id = 5, role = "assistant", text = "میں ٹھیک ہوں، آپ کیسے ہیں؟", source = "online_ai"),
+            com.example.data.local.ChatMessageEntity(id = 6, role = "user", text = "مجھے کہانی سناؤ", source = "user")
+        )
+        val turns = com.example.core.sanitizeHistoryForChat(raw, currentPrompt = "مجھے کہانی سناؤ")
+        assertEquals(2, turns.size)
+        assertEquals("user" to "کیسی ہو؟", turns[0])
+        assertEquals("model" to "میں ٹھیک ہوں، آپ کیسے ہیں؟", turns[1])
+    }
+
+    @Test
+    fun urduCommands_replyInUrduWithoutSwitchingToEnglish() {
+        val context = RuntimeEnvironment.getApplication()
+        val engine = OfflineCommandEngine(DeviceActionsHelper(context))
+
+        val tasksOut = engine.process(
+            rawInput = "میرے ٹاسک دکھاؤ",
+            userName = "Rehman Khosa",
+            languageMode = LanguageMode.AUTO,
+            confirmSensitive = true,
+            memoryEnabled = true,
+            existingMemories = emptyList(),
+            existingNotes = emptyList(),
+            existingTasks = emptyList()
+        )
+        assertTrue(tasksOut is CommandOutcome.Handled)
+        val tasksReply = (tasksOut as CommandOutcome.Handled).reply
+        assertTrue("Expected Urdu script reply, got: $tasksReply", tasksReply.any { it in '\u0600'..'\u06FF' })
+
+        val alarmOut = engine.process(
+            rawInput = "صبح 7 بجے کا الارم لگاؤ",
+            userName = "Rehman Khosa",
+            languageMode = LanguageMode.AUTO,
+            confirmSensitive = true,
+            memoryEnabled = true,
+            existingMemories = emptyList(),
+            existingNotes = emptyList(),
+            existingTasks = emptyList()
+        )
+        assertTrue(alarmOut is CommandOutcome.ConfirmRequired)
+        val alarmPreview = (alarmOut as CommandOutcome.ConfirmRequired).previewReply
+        assertTrue("Expected Urdu alarm confirmation, got: $alarmPreview", alarmPreview.any { it in '\u0600'..'\u06FF' })
+    }
+
+    @Test
+    fun offlineFallback_honestlyExplainsInternetRequirementInUrduAndRomanUrdu() {
+        val ur = com.example.core.OfflineAssistantEngine.answerOffline(
+            prompt = "پاکستان کے بارے میں بتاؤ",
+            userName = "Rehman Khosa",
+            lang = DetectedLang.URDU,
+            memories = emptyList(),
+            notes = emptyList(),
+            tasks = emptyList()
+        )
+        assertTrue(ur.contains("انٹرنیٹ"))
+        assertTrue(ur.contains("GGUF"))
+
+        val ru = com.example.core.OfflineAssistantEngine.answerOffline(
+            prompt = "mera din kaisa hoga",
+            userName = "Rehman Khosa",
+            lang = DetectedLang.ROMAN_URDU,
+            memories = emptyList(),
+            notes = emptyList(),
+            tasks = emptyList()
+        )
+        assertTrue(ru.contains("internet", ignoreCase = true))
+    }
+
+    @Test
+    fun defaultSettings_enableOnlineAiAndRehmanKhosaName() {
+        val defaults = com.example.data.local.BabyAiSettings()
+        assertEquals("Rehman Khosa", defaults.userName)
+        assertEquals(false, defaults.offlineOnlyMode)
+        assertEquals(true, defaults.useNaturalCloudVoice)
+        assertEquals(false, defaults.continuousVoiceMode)
+    }
+
+    @Test
+    fun smartVoiceCommands_routeLanguageSearchAppBuildingCalculatorAndReminders() {
+        val context = RuntimeEnvironment.getApplication()
+        val engine = OfflineCommandEngine(DeviceActionsHelper(context))
+
+        val switchUrdu = engine.process(
+            rawInput = "Baby, Urdu mein mujh se baat karo",
+            userName = "Rehman Khosa",
+            languageMode = LanguageMode.ENGLISH,
+            confirmSensitive = true,
+            memoryEnabled = true,
+            existingMemories = emptyList(),
+            existingNotes = emptyList(),
+            existingTasks = emptyList()
+        )
+        assertTrue(switchUrdu is CommandOutcome.Handled)
+        assertEquals(LanguageMode.URDU, (switchUrdu as CommandOutcome.Handled).switchLanguageMode)
+
+        val searchCmd = engine.process(
+            rawInput = "Baby, internet par search karo Pakistan weather",
+            userName = "Rehman Khosa",
+            languageMode = LanguageMode.AUTO,
+            confirmSensitive = true,
+            memoryEnabled = true,
+            existingMemories = emptyList(),
+            existingNotes = emptyList(),
+            existingTasks = emptyList()
+        )
+        assertTrue(searchCmd is CommandOutcome.PassToAiBrain)
+        val searchPass = searchCmd as CommandOutcome.PassToAiBrain
+        assertTrue(searchPass.forceWebSearch)
+        assertTrue(searchPass.effectivePrompt.contains("Pakistan weather", ignoreCase = true))
+
+        val appBuildCmd = engine.process(
+            rawInput = "Baby, mere liye aik Android app banao",
+            userName = "Rehman Khosa",
+            languageMode = LanguageMode.AUTO,
+            confirmSensitive = true,
+            memoryEnabled = true,
+            existingMemories = emptyList(),
+            existingNotes = emptyList(),
+            existingTasks = emptyList()
+        )
+        assertTrue(appBuildCmd is CommandOutcome.PassToAiBrain)
+        assertTrue((appBuildCmd as CommandOutcome.PassToAiBrain).codingFocus)
+
+        val calcCmd = engine.process(
+            rawInput = "Baby, calculator kholo",
+            userName = "Rehman Khosa",
+            languageMode = LanguageMode.AUTO,
+            confirmSensitive = true,
+            memoryEnabled = true,
+            existingMemories = emptyList(),
+            existingNotes = emptyList(),
+            existingTasks = emptyList()
+        )
+        assertTrue(calcCmd is CommandOutcome.Handled || calcCmd is CommandOutcome.ConfirmRequired)
+        if (calcCmd is CommandOutcome.Handled) {
+            assertTrue(calcCmd.openBuiltInCalculator)
+        }
+
+        val remindCmd = engine.process(
+            rawInput = "Baby, mujhe reminder do namaz parhni hai",
+            userName = "Rehman Khosa",
+            languageMode = LanguageMode.AUTO,
+            confirmSensitive = true,
+            memoryEnabled = true,
+            existingMemories = emptyList(),
+            existingNotes = emptyList(),
+            existingTasks = emptyList()
+        )
+        assertTrue(remindCmd is CommandOutcome.Handled)
+        val saved = (remindCmd as CommandOutcome.Handled).saveTask
+        assertNotNull(saved)
+        assertTrue(saved!!.second)
+        assertTrue(saved.first.contains("namaz", ignoreCase = true))
+    }
+
+    @Test
+    fun shouldUseLiveWebSearch_detectsPakistaniUrduAndEnglishQueries() {
+        assertTrue(com.example.core.shouldUseLiveWebSearch("Pakistan weather today"))
+        assertTrue(com.example.core.shouldUseLiveWebSearch("aaj ki taza khabar"))
+        assertTrue(com.example.core.shouldUseLiveWebSearch("ڈالر ریٹ کیا ہے"))
+        assertTrue(!com.example.core.shouldUseLiveWebSearch("write a kotlin function to reverse a string"))
+    }
+
+    @Test
+    fun localSearchQueries_doNotHijackIntoOnlineWebSearch() {
+        val context = RuntimeEnvironment.getApplication()
+        val engine = OfflineCommandEngine(DeviceActionsHelper(context))
+
+        val fileSearch = engine.process(
+            rawInput = "search file report",
+            userName = "Rehman Khosa",
+            languageMode = LanguageMode.AUTO,
+            confirmSensitive = true,
+            memoryEnabled = true,
+            existingMemories = emptyList(),
+            existingNotes = emptyList(),
+            existingTasks = emptyList()
+        )
+        assertTrue(fileSearch is CommandOutcome.Handled)
+        assertTrue((fileSearch as CommandOutcome.Handled).triggerFileSearch)
+
+        val noteSearch = engine.process(
+            rawInput = "search note camera",
+            userName = "Rehman Khosa",
+            languageMode = LanguageMode.AUTO,
+            confirmSensitive = true,
+            memoryEnabled = true,
+            existingMemories = emptyList(),
+            existingNotes = emptyList(),
+            existingTasks = emptyList()
+        )
+        assertTrue(noteSearch is CommandOutcome.PassToAiBrain)
+        assertEquals(false, (noteSearch as CommandOutcome.PassToAiBrain).forceWebSearch)
     }
 }

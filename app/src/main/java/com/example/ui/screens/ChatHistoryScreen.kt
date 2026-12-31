@@ -25,13 +25,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +63,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.VoiceState
@@ -77,6 +83,8 @@ fun ChatHistoryScreen(
     messages: List<ChatMessageEntity>,
     streamingReply: String?,
     isAiLoading: Boolean,
+    aiError: String?,
+    canRetry: Boolean,
     isOnline: Boolean,
     offlineOnlyMode: Boolean,
     voiceState: VoiceState,
@@ -85,6 +93,8 @@ fun ChatHistoryScreen(
     onToggleOfflineOnly: () -> Unit,
     onSpeakMessage: (String, String) -> Unit,
     onSaveAsNote: (String) -> Unit,
+    onRetryLastQuery: () -> Unit,
+    onDismissError: () -> Unit,
     onRequestClearHistory: () -> Unit,
     onCopyFeedback: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -280,11 +290,65 @@ fun ChatHistoryScreen(
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text(
                                         text = streamingReply,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.ContentOrLtr),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Inline Retry Banner when an AI request fails
+            if (!aiError.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("chat_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = aiError,
+                            style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.ContentOrLtr),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (canRetry) {
+                            FilledTonalButton(
+                                onClick = onRetryLastQuery,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                ),
+                                modifier = Modifier.testTag("chat_retry_button")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, null, Modifier.size(14.dp))
+                                Text(" Retry")
+                            }
+                        }
+                        IconButton(onClick = onDismissError) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Dismiss error",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -427,7 +491,7 @@ private fun ChatBubble(
 
                 Text(
                     text = message.text,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.ContentOrLtr),
                     color = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                 )
 

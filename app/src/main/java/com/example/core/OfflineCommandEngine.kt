@@ -73,7 +73,10 @@ sealed interface CommandOutcome {
         val saveMemory: Pair<String, String>? = null,
         val triggerFileSearch: Boolean = false,
         val openNotificationAccess: Boolean = false,
-        val adjustVolumeDirection: Int? = null
+        val adjustVolumeDirection: Int? = null,
+        val switchLanguageMode: LanguageMode? = null,
+        val openBuiltInCalculator: Boolean = false,
+        val webSearchBrowserQuery: String? = null
     ) : CommandOutcome
 
     data class ConfirmRequired(
@@ -83,7 +86,10 @@ sealed interface CommandOutcome {
     ) : CommandOutcome
 
     data class PassToAiBrain(
-        val language: DetectedLang
+        val language: DetectedLang,
+        val effectivePrompt: String = "",
+        val codingFocus: Boolean = false,
+        val forceWebSearch: Boolean = false
     ) : CommandOutcome
 }
 
@@ -94,7 +100,10 @@ class OfflineCommandEngine(
         "kya", "hai", "hain", "karo", "kholo", "batao", "mera", "mere", "meri", "yaad",
         "likho", "waqt", "tareekh", "aaj", "subah", "shaam", "raat", "shukriya", "theek",
         "madad", "kaise", "kaisi", "naam", "kitna", "kitne", "salam", "assalam", "walaikum",
-        "bhai", "dost", "chalo", "band", "awaz", "roshni", "dhundo", "mujhe", "hum"
+        "bhai", "dost", "chalo", "band", "awaz", "roshni", "dhundo", "mujhe", "hum",
+        "kese", "sunao", "bata", "samjhao", "haan", "nahi", "nhi", "acha", "achha", "ji",
+        "shuru", "rok", "chup", "haal", "khabar", "zyada", "abhi", "kal", "parso", "hoon",
+        "tum", "aap", "main", "mein", "aur", "lekin", "kyun", "kahan", "kab", "konsa", "kaun"
     )
 
     fun detectLanguage(text: String, mode: LanguageMode): DetectedLang {
@@ -124,17 +133,47 @@ class OfflineCommandEngine(
         existingNotes: List<NoteEntity>,
         existingTasks: List<TaskReminderEntity>
     ): CommandOutcome {
-        val text = rawInput.trim()
+        // Strip leading wake prefix ("Baby,", "Hey Baby,", "بے بی،") cleanly
+        val stripped = rawInput.trim()
+            .replace(Regex("^(?i)(?:hey|hello|hi|sun|suno|oye)?\\s*baby(?:\\s+ai)?[,\\s:!]+"), "")
+            .replace(Regex("^(?:ہے|ہیلو|سنو|اے)?\\s*بے بی(?:\\s*اے آئی)?[،,\\s:!]+"), "")
+            .trim()
+        val text = if (stripped.isNotBlank()) stripped else rawInput.trim()
         val lower = text.lowercase()
         val lang = detectLanguage(text, languageMode)
+
+        // 0. Language Switching Voice Commands ("Baby, Urdu mein mujh se baat karo")
+        extractLanguageSwitch(lower, text)?.let { targetMode ->
+            val reply = when (targetMode) {
+                LanguageMode.URDU ->
+                    "جی بالکل $userName! اب میں آپ سے قدرتی پاکستانی اردو میں بات کروں گی۔ بتائیں کیا حال ہے اور کیا مدد کروں؟"
+                LanguageMode.ROMAN_URDU ->
+                    "Ji bilkul $userName! Ab main aapse aasaan Pakistani Roman Urdu mein baat karungi. Boliye kya kaam hai?"
+                LanguageMode.ENGLISH ->
+                    "Sure $userName! I've switched to English. How can I help you?"
+                LanguageMode.AUTO ->
+                    "جی بالکل $userName! اب میں خود پہچان کر اردو، رومن اردو یا انگلش میں جواب دوں گی۔"
+            }
+            val replyLang = when (targetMode) {
+                LanguageMode.URDU, LanguageMode.AUTO -> DetectedLang.URDU
+                LanguageMode.ROMAN_URDU -> DetectedLang.ROMAN_URDU
+                LanguageMode.ENGLISH -> DetectedLang.ENGLISH
+            }
+            return CommandOutcome.Handled(
+                reply = reply,
+                source = "offline_cmd",
+                language = replyLang,
+                switchLanguageMode = targetMode
+            )
+        }
 
         // 1. Greeting & Self-introduction
         if (matchesGreeting(lower)) {
             val reply = when (lang) {
                 DetectedLang.URDU ->
-                    "وعلیکم السلام $userName! میں بے بی اے آئی ہوں، آپ کی ذاتی اسمارٹ اسسٹنٹ۔ بتائیں، آج آپ کی کیا مدد کروں؟"
+                    "وعلیکم السلام $userName! میں بے بی اے آئی ہوں۔ بتائیں، آج کیا حال چال ہیں اور میں آپ کی کیا مدد کروں؟"
                 DetectedLang.ROMAN_URDU ->
-                    "Assalam-o-Alaikum $userName! Main Baby AI hoon, aapki personal assistant. Boliye, aaj kya kaam karna hai?"
+                    "Wa Alaikum Assalam $userName! Main Baby AI hoon. Boliye, aaj kya kaam hai — main hazir hoon!"
                 DetectedLang.ENGLISH ->
                     "Hello $userName! I'm Baby AI, your personal assistant. How can I help you today?"
             }
@@ -143,19 +182,76 @@ class OfflineCommandEngine(
 
         // 1b. Creator Attribution (Exact required response)
         if (matchesCreatorQuery(lower, text)) {
-            return CommandOutcome.Handled("Mujhe Rehman ne banaya hai.", "offline_cmd", lang)
+            return CommandOutcome.Handled("Mujhe Rehman Khosa ne banaya hai.", "offline_cmd", lang)
         }
 
         if (lower.contains("who are you") || lower.contains("your name") || lower.contains("tum kaun ho") || lower.contains("apna naam") || text.contains("تم کون ہو")) {
             val reply = when (lang) {
                 DetectedLang.URDU ->
-                    "میرا نام بے بی اے آئی ہے۔ میں $userName کی آف لائن فرسٹ ذاتی اسسٹنٹ ہوں اور اردو، رومن اردو اور انگلش سمجھ سکتی ہوں۔"
+                    "میرا نام بے بی اے آئی ہے۔ مجھے رحمان کھوسہ نے بنایا ہے۔ میں اردو، رومن اردو اور انگلش سمجھتی ہوں، آن لائن اور آف لائن دونوں طریقوں سے آپ کی مدد کے لیے حاضر ہوں۔"
                 DetectedLang.ROMAN_URDU ->
-                    "Mera naam Baby AI hai! Main $userName ki offline-first personal assistant hoon — Urdu, Roman Urdu aur English mein aapki madad ke liye tayar hoon."
+                    "Mera naam Baby AI hai! Mujhe Rehman Khosa ne banaya hai. Main Pakistani Urdu, Roman Urdu aur English mein baat karti hoon aur aapke roz ke kaamon mein madad ke liye tayar hoon."
                 DetectedLang.ENGLISH ->
-                    "I'm Baby AI, $userName's privacy-first personal smart assistant. I work offline for commands, voice, notes, reminders, and calculations — and can connect to online AI when you allow it."
+                    "I'm Baby AI, created by Rehman Khosa. I speak Pakistani Urdu, Roman Urdu, and English, and work with both online AI and offline phone utilities."
             }
             return CommandOutcome.Handled(reply, "offline_cmd", lang)
+        }
+
+        // 1c. Explicit Web Search Command ("Baby, internet par search karo ...")
+        extractWebSearchQuery(text)?.let { query ->
+            return CommandOutcome.PassToAiBrain(
+                language = lang,
+                effectivePrompt = query,
+                forceWebSearch = true
+            )
+        }
+
+        // 1d. Explicit App / Website / Coding / Debugging Commands
+        if (matchesCodingOrAppBuilderQuery(lower, text)) {
+            return CommandOutcome.PassToAiBrain(
+                language = lang,
+                effectivePrompt = text,
+                codingFocus = true
+            )
+        }
+
+        // 1e. Open Calculator (external app if installed, else built-in calculator fallback)
+        if (matchesOpenCalculator(lower, text)) {
+            val calcApp = deviceActions.findAppByQuery("calculator")
+                ?: deviceActions.findAppByQuery("calc")
+            return if (calcApp != null) {
+                val action = PendingSensitiveAction.LaunchApp(
+                    app = calcApp,
+                    description = when (lang) {
+                        DetectedLang.URDU -> "کیا ${calcApp.label} کھول دوں؟"
+                        DetectedLang.ROMAN_URDU -> "${calcApp.label} khol doon?"
+                        DetectedLang.ENGLISH -> "Open ${calcApp.label}?"
+                    }
+                )
+                if (confirmSensitive) {
+                    val preview = when (lang) {
+                        DetectedLang.URDU -> "جی بالکل! ${calcApp.label} کھولنے کے لیے ذرا تصدیق کر دیں۔"
+                        DetectedLang.ROMAN_URDU -> "Ji bilkul! ${calcApp.label} kholne ke liye confirm kar dein."
+                        DetectedLang.ENGLISH -> "Please confirm opening ${calcApp.label}."
+                    }
+                    CommandOutcome.ConfirmRequired(action, preview, lang)
+                } else {
+                    deviceActions.launchApp(calcApp.packageName)
+                    val msg = when (lang) {
+                        DetectedLang.URDU -> "جی بالکل، کیلکولیٹر کھول رہی ہوں۔"
+                        DetectedLang.ROMAN_URDU -> "Ji bilkul, Calculator khol rahi hoon."
+                        DetectedLang.ENGLISH -> "Opening Calculator."
+                    }
+                    CommandOutcome.Handled(msg, "offline_cmd", lang)
+                }
+            } else {
+                val msg = when (lang) {
+                    DetectedLang.URDU -> "فون کی الگ کیلکولیٹر ایپ نہیں ملی، اس لیے میں اپنا بلٹ اِن کیلکولیٹر کھول رہی ہوں۔"
+                    DetectedLang.ROMAN_URDU -> "Alag Calculator app nahi mili, is liye main Baby AI ka apna Calculator khol rahi hoon."
+                    DetectedLang.ENGLISH -> "No separate Calculator app found — opening Baby AI's built-in Calculator."
+                }
+                CommandOutcome.Handled(msg, "offline_calc", lang, openBuiltInCalculator = true)
+            }
         }
 
         // 2. Date & Time (Offline)
@@ -232,12 +328,20 @@ class OfflineCommandEngine(
         }
 
         // 7. List Notes
-        if (lower.contains("show notes") || lower.contains("read my notes") || lower.contains("mere notes") || lower.contains("notes dikhao")) {
+        if (lower.contains("show notes") || lower.contains("read my notes") || lower.contains("mere notes") || lower.contains("notes dikhao") || text.contains("نوٹس دکھاؤ") || text.contains("میرے نوٹس")) {
             val reply = if (existingNotes.isEmpty()) {
-                "You don't have any saved notes yet, $userName. Say \"note: buy groceries\" to create one."
+                when (lang) {
+                    DetectedLang.URDU -> "ابھی کوئی نوٹ محفوظ نہیں ہے۔ آپ کہہ سکتے ہیں: نوٹ لکھو خریداری کرنی ہے۔"
+                    DetectedLang.ROMAN_URDU -> "Abhi koi note save nahi hai, $userName. Aap bol sakte hain: \"note likho shopping karni hai\"."
+                    DetectedLang.ENGLISH -> "You don't have any saved notes yet, $userName. Say \"note: buy groceries\" to create one."
+                }
             } else {
                 val list = existingNotes.take(5).joinToString("\n• ", prefix = "• ") { "${it.title}: ${it.content.take(60)}" }
-                "Here are your latest offline notes ($userName):\n$list"
+                when (lang) {
+                    DetectedLang.URDU -> "آپ کے محفوظ نوٹس یہ ہیں:\n$list"
+                    DetectedLang.ROMAN_URDU -> "Aapke saved offline notes ye hain ($userName):\n$list"
+                    DetectedLang.ENGLISH -> "Here are your latest offline notes ($userName):\n$list"
+                }
             }
             return CommandOutcome.Handled(reply, "offline_cmd", lang)
         }
@@ -261,13 +365,21 @@ class OfflineCommandEngine(
         }
 
         // 9. List Tasks
-        if (lower.contains("my tasks") || lower.contains("show tasks") || lower.contains("mere task") || lower.contains("my reminders")) {
+        if (lower.contains("my tasks") || lower.contains("show tasks") || lower.contains("mere task") || lower.contains("my reminders") || text.contains("میرے کام") || text.contains("میرے ٹاسک")) {
             val pending = existingTasks.filterNot { it.isCompleted }
             val reply = if (pending.isEmpty()) {
-                "All clear! You have no pending tasks right now, $userName."
+                when (lang) {
+                    DetectedLang.URDU -> "شاباش! ابھی آپ کا کوئی باقی کام نہیں ہے، $userName۔"
+                    DetectedLang.ROMAN_URDU -> "Sab clear hai! Abhi koi pending task nahi hai, $userName."
+                    DetectedLang.ENGLISH -> "All clear! You have no pending tasks right now, $userName."
+                }
             } else {
                 val list = pending.take(6).joinToString("\n• ", prefix = "• ") { it.title }
-                "You have ${pending.size} pending task(s):\n$list"
+                when (lang) {
+                    DetectedLang.URDU -> "آپ کے ${pending.size} باقی کام یہ ہیں:\n$list"
+                    DetectedLang.ROMAN_URDU -> "Aapke ${pending.size} pending kaam ye hain:\n$list"
+                    DetectedLang.ENGLISH -> "You have ${pending.size} pending task(s):\n$list"
+                }
             }
             return CommandOutcome.Handled(reply, "offline_cmd", lang)
         }
@@ -282,17 +394,31 @@ class OfflineCommandEngine(
                 hour = hour,
                 minute = minute,
                 label = "Baby AI Alarm",
-                description = "Open your Clock app to set an alarm for $display?"
+                description = when (lang) {
+                    DetectedLang.URDU -> "کیا کلاک ایپ کھول کر $display کا الارم لگاؤں؟"
+                    DetectedLang.ROMAN_URDU -> "Clock app khol kar $display ka alarm laga doon?"
+                    DetectedLang.ENGLISH -> "Open your Clock app to set an alarm for $display?"
+                }
             )
             if (confirmSensitive) {
+                val preview = when (lang) {
+                    DetectedLang.URDU -> "جی $userName، $display کا الارم لگانے کے لیے تصدیق کریں۔"
+                    DetectedLang.ROMAN_URDU -> "Ji $userName, $display ka alarm lagane ke liye confirm karein."
+                    DetectedLang.ENGLISH -> "Sure $userName — please confirm setting an alarm for $display."
+                }
                 return CommandOutcome.ConfirmRequired(
                     action = action,
-                    previewReply = "Sure $userName — please confirm setting an alarm for $display.",
+                    previewReply = preview,
                     language = lang
                 )
             } else {
                 deviceActions.setAlarm(hour, minute, "Baby AI Alarm")
-                return CommandOutcome.Handled("Opening Clock to set alarm for $display.", "offline_cmd", lang)
+                val msg = when (lang) {
+                    DetectedLang.URDU -> "$display کا الارم لگانے کے لیے کلاک ایپ کھول رہی ہوں۔"
+                    DetectedLang.ROMAN_URDU -> "$display ka alarm lagane ke liye Clock app khol rahi hoon."
+                    DetectedLang.ENGLISH -> "Opening Clock to set alarm for $display."
+                }
+                return CommandOutcome.Handled(msg, "offline_cmd", lang)
             }
         }
 
@@ -304,55 +430,105 @@ class OfflineCommandEngine(
             val action = PendingSensitiveAction.SetTimer(
                 seconds = seconds,
                 label = "Baby AI Timer",
-                description = "Start a $label timer in your Clock app?"
+                description = when (lang) {
+                    DetectedLang.URDU -> "کیا کلاک ایپ میں $label کا ٹائمر شروع کروں؟"
+                    DetectedLang.ROMAN_URDU -> "Clock app mein $label ka timer shuru kar doon?"
+                    DetectedLang.ENGLISH -> "Start a $label timer in your Clock app?"
+                }
             )
             if (confirmSensitive) {
+                val preview = when (lang) {
+                    DetectedLang.URDU -> "$userName، $label کا ٹائمر شروع کرنے کی تصدیق کریں۔"
+                    DetectedLang.ROMAN_URDU -> "$label ka timer shuru karne ke liye confirm karein, $userName."
+                    DetectedLang.ENGLISH -> "Please confirm starting a $label timer, $userName."
+                }
                 return CommandOutcome.ConfirmRequired(
                     action = action,
-                    previewReply = "Please confirm starting a $label timer, $userName.",
+                    previewReply = preview,
                     language = lang
                 )
             } else {
                 deviceActions.setTimer(seconds, "Baby AI Timer")
-                return CommandOutcome.Handled("Opening Clock to start a $label timer.", "offline_cmd", lang)
+                val msg = when (lang) {
+                    DetectedLang.URDU -> "$label کا ٹائمر شروع کرنے کے لیے کلاک ایپ کھول رہی ہوں۔"
+                    DetectedLang.ROMAN_URDU -> "$label ka timer shuru karne ke liye Clock app khol rahi hoon."
+                    DetectedLang.ENGLISH -> "Opening Clock to start a $label timer."
+                }
+                return CommandOutcome.Handled(msg, "offline_cmd", lang)
             }
         }
 
         // 12. Flashlight / Torch
-        if (lower.contains("flashlight") || lower.contains("torch") || lower.contains("roshni") || text.contains("ٹارچ")) {
+        if (lower.contains("flashlight") || lower.contains("torch") || lower.contains("roshni") || text.contains("ٹارچ") || text.contains("لائٹ")) {
             val turnOff = lower.contains("off") || lower.contains("band") || text.contains("بند")
             val action = PendingSensitiveAction.ToggleFlashlight(
                 enable = !turnOff,
-                description = if (turnOff) "Turn off the device flashlight?" else "Turn on the device flashlight?"
+                description = when (lang) {
+                    DetectedLang.URDU -> if (turnOff) "کیا فلیش لائٹ بند کر دوں؟" else "کیا فلیش لائٹ آن کر دوں؟"
+                    DetectedLang.ROMAN_URDU -> if (turnOff) "Flashlight band kar doon?" else "Flashlight on kar doon?"
+                    DetectedLang.ENGLISH -> if (turnOff) "Turn off the device flashlight?" else "Turn on the device flashlight?"
+                }
             )
             return if (confirmSensitive) {
+                val preview = when (lang) {
+                    DetectedLang.URDU -> if (turnOff) "فلیش لائٹ بند کرنے کی تصدیق کریں۔" else "فلیش لائٹ آن کرنے کی تصدیق کریں۔"
+                    DetectedLang.ROMAN_URDU -> if (turnOff) "Flashlight band karne ki tasdeeq karein." else "Flashlight on karne ki tasdeeq karein."
+                    DetectedLang.ENGLISH -> if (turnOff) "Confirm turning off the flashlight." else "Confirm turning on the flashlight."
+                }
                 CommandOutcome.ConfirmRequired(
                     action = action,
-                    previewReply = if (turnOff) "Confirm turning off the flashlight." else "Confirm turning on the flashlight.",
+                    previewReply = preview,
                     language = lang
                 )
             } else {
                 val res = deviceActions.toggleFlashlight(!turnOff)
                 val msg = res.fold(
-                    onSuccess = { on -> if (on) "Flashlight turned on." else "Flashlight turned off." },
-                    onFailure = { "I couldn't control the flashlight: ${it.localizedMessage}" }
+                    onSuccess = { on ->
+                        when (lang) {
+                            DetectedLang.URDU -> if (on) "فلیش لائٹ آن کر دی ہے۔" else "فلیش لائٹ بند کر دی ہے۔"
+                            DetectedLang.ROMAN_URDU -> if (on) "Flashlight on kar di hai." else "Flashlight band kar di hai."
+                            DetectedLang.ENGLISH -> if (on) "Flashlight turned on." else "Flashlight turned off."
+                        }
+                    },
+                    onFailure = {
+                        when (lang) {
+                            DetectedLang.URDU -> "فلیش لائٹ کنٹرول نہیں ہو سکی: ${it.localizedMessage}"
+                            DetectedLang.ROMAN_URDU -> "Flashlight control nahi ho saki: ${it.localizedMessage}"
+                            DetectedLang.ENGLISH -> "I couldn't control the flashlight: ${it.localizedMessage}"
+                        }
+                    }
                 )
                 CommandOutcome.Handled(msg, "offline_cmd", lang)
             }
         }
 
         // 13. Volume
-        if (lower.contains("volume up") || lower.contains("awaz barhao") || lower.contains("louder")) {
-            return CommandOutcome.Handled("Raising your media volume.", "offline_cmd", lang, adjustVolumeDirection = 1)
+        if (lower.contains("volume up") || lower.contains("awaz barhao") || lower.contains("louder") || text.contains("آواز بڑھاؤ")) {
+            val reply = when (lang) {
+                DetectedLang.URDU -> "آواز بڑھا رہی ہوں۔"
+                DetectedLang.ROMAN_URDU -> "Awaz barha rahi hoon."
+                DetectedLang.ENGLISH -> "Raising your media volume."
+            }
+            return CommandOutcome.Handled(reply, "offline_cmd", lang, adjustVolumeDirection = 1)
         }
-        if (lower.contains("volume down") || lower.contains("awaz kam") || lower.contains("quieter")) {
-            return CommandOutcome.Handled("Lowering your media volume.", "offline_cmd", lang, adjustVolumeDirection = -1)
+        if (lower.contains("volume down") || lower.contains("awaz kam") || lower.contains("quieter") || text.contains("آواز کم")) {
+            val reply = when (lang) {
+                DetectedLang.URDU -> "آواز کم کر رہی ہوں۔"
+                DetectedLang.ROMAN_URDU -> "Awaz kam kar rahi hoon."
+                DetectedLang.ENGLISH -> "Lowering your media volume."
+            }
+            return CommandOutcome.Handled(reply, "offline_cmd", lang, adjustVolumeDirection = -1)
         }
 
         // 14. Read Notifications
         if (lower.contains("notification") || text.contains("نوٹیفیکیشن")) {
+            val reply = when (lang) {
+                DetectedLang.URDU -> "لوکل نوٹیفیکیشن چیک کر رہی ہوں (صرف اجازت آن ہونے پر کام کرتا ہے)۔"
+                DetectedLang.ROMAN_URDU -> "Local notifications check kar rahi hoon (sirf Notification Access on hone par)."
+                DetectedLang.ENGLISH -> "Checking your local notifications (only works if Notification Access is enabled)."
+            }
             return CommandOutcome.Handled(
-                reply = "Checking your local notifications (only works if Notification Access is enabled).",
+                reply = reply,
                 source = "offline_cmd",
                 language = lang,
                 openNotificationAccess = true
@@ -361,8 +537,13 @@ class OfflineCommandEngine(
 
         // 15. Search Local Files (SAF)
         if (lower.contains("find file") || lower.contains("search file") || lower.contains("open file") || lower.contains("file dhundo") || text.contains("فائل")) {
+            val reply = when (lang) {
+                DetectedLang.URDU -> "فائل منتخب کرنے کے لیے اینڈرائیڈ فائل پکر کھول رہی ہوں۔"
+                DetectedLang.ROMAN_URDU -> "Secure file picker khol rahi hoon taake aap file select kar sakein."
+                DetectedLang.ENGLISH -> "Opening Android's secure file picker so you can select and inspect a local file without granting broad storage permission."
+            }
             return CommandOutcome.Handled(
-                reply = "Opening Android's secure file picker so you can select and inspect a local file without granting broad storage permission.",
+                reply = reply,
                 source = "offline_cmd",
                 language = lang,
                 triggerFileSearch = true
@@ -373,17 +554,31 @@ class OfflineCommandEngine(
         extractSettingsShortcut(lower)?.let { shortcut ->
             val action = PendingSensitiveAction.OpenSettings(
                 shortcut = shortcut,
-                description = "Open Android ${shortcut.label} settings?"
+                description = when (lang) {
+                    DetectedLang.URDU -> "کیا ${shortcut.label} سیٹنگز کھولوں؟"
+                    DetectedLang.ROMAN_URDU -> "${shortcut.label} settings khol doon?"
+                    DetectedLang.ENGLISH -> "Open Android ${shortcut.label} settings?"
+                }
             )
             return if (confirmSensitive) {
+                val preview = when (lang) {
+                    DetectedLang.URDU -> "${shortcut.label} سیٹنگز کھولنے کی تصدیق کریں۔"
+                    DetectedLang.ROMAN_URDU -> "${shortcut.label} settings kholne ke liye confirm karein."
+                    DetectedLang.ENGLISH -> "Please confirm opening ${shortcut.label} settings."
+                }
                 CommandOutcome.ConfirmRequired(
                     action = action,
-                    previewReply = "Please confirm opening ${shortcut.label} settings.",
+                    previewReply = preview,
                     language = lang
                 )
             } else {
                 deviceActions.openSettings(shortcut)
-                CommandOutcome.Handled("Opening ${shortcut.label} settings.", "offline_cmd", lang)
+                val msg = when (lang) {
+                    DetectedLang.URDU -> "${shortcut.label} سیٹنگز کھول رہی ہوں۔"
+                    DetectedLang.ROMAN_URDU -> "${shortcut.label} settings khol rahi hoon."
+                    DetectedLang.ENGLISH -> "Opening ${shortcut.label} settings."
+                }
+                CommandOutcome.Handled(msg, "offline_cmd", lang)
             }
         }
 
@@ -393,17 +588,31 @@ class OfflineCommandEngine(
             if (app != null) {
                 val action = PendingSensitiveAction.LaunchApp(
                     app = app,
-                    description = "Open ${app.label} on your device?"
+                    description = when (lang) {
+                        DetectedLang.URDU -> "کیا ${app.label} ایپ کھولوں؟"
+                        DetectedLang.ROMAN_URDU -> "${app.label} app khol doon?"
+                        DetectedLang.ENGLISH -> "Open ${app.label} on your device?"
+                    }
                 )
                 return if (confirmSensitive) {
+                    val preview = when (lang) {
+                        DetectedLang.URDU -> "${app.label} مل گئی ہے۔ کھولنے کے لیے تصدیق کریں۔"
+                        DetectedLang.ROMAN_URDU -> "${app.label} mil gayi hai. Kholne ke liye confirm karein."
+                        DetectedLang.ENGLISH -> "Found ${app.label}. Please confirm to open it."
+                    }
                     CommandOutcome.ConfirmRequired(
                         action = action,
-                        previewReply = "Found ${app.label}. Please confirm to open it.",
+                        previewReply = preview,
                         language = lang
                     )
                 } else {
                     deviceActions.launchApp(app.packageName)
-                    CommandOutcome.Handled("Opening ${app.label}.", "offline_cmd", lang)
+                    val msg = when (lang) {
+                        DetectedLang.URDU -> "${app.label} کھول رہی ہوں۔"
+                        DetectedLang.ROMAN_URDU -> "${app.label} khol rahi hoon."
+                        DetectedLang.ENGLISH -> "Opening ${app.label}."
+                    }
+                    CommandOutcome.Handled(msg, "offline_cmd", lang)
                 }
             }
         }
@@ -419,7 +628,61 @@ class OfflineCommandEngine(
         }
 
         // Otherwise, pass to AI Brain (Online Firebase AI Logic if enabled & connected, else honest offline explanation)
-        return CommandOutcome.PassToAiBrain(lang)
+        return CommandOutcome.PassToAiBrain(
+            language = lang,
+            effectivePrompt = text,
+            forceWebSearch = shouldUseLiveWebSearch(text)
+        )
+    }
+
+    private fun extractLanguageSwitch(lower: String, raw: String): LanguageMode? {
+        val asksToTalk = lower.contains("baat karo") || lower.contains("speak in") ||
+            lower.contains("talk in") || lower.contains("reply in") ||
+            lower.contains("jawab do") || raw.contains("بات کرو") || raw.contains("جواب دو")
+        if (!asksToTalk) return null
+        return when {
+            lower.contains("roman urdu") || lower.contains("رومن اردو") -> LanguageMode.ROMAN_URDU
+            lower.contains("urdu") || raw.contains("اردو") -> LanguageMode.URDU
+            lower.contains("english") || raw.contains("انگلش") || raw.contains("انگریزی") -> LanguageMode.ENGLISH
+            else -> null
+        }
+    }
+
+    private fun extractWebSearchQuery(text: String): String? {
+        val trimmed = text.trim()
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower.startsWith("search note") ||
+            lower.startsWith("search file") ||
+            lower.startsWith("search task") ||
+            lower.startsWith("search memor")
+        ) {
+            return null
+        }
+        val patterns = listOf(
+            Regex("(?i)^(?:internet par|internet pe|google par|google pe|online)\\s+(?:search karo|dhundo|talash karo|search)\\s*(.*)$"),
+            Regex("(?i)^search(?:\\s+(?:online|google|the web|internet))?\\s+(?:for\\s+)?(.+)$"),
+            Regex("^(?:انٹرنیٹ پر|گوگل پر|آن لائن)\\s+(?:سرچ کرو|تلاش کرو|ڈھونڈو)\\s*(.*)$")
+        )
+        for (p in patterns) {
+            val match = p.find(trimmed)?.groupValues?.getOrNull(1)?.trim()
+            if (!match.isNullOrBlank()) return match
+        }
+        return null
+    }
+
+    private fun matchesCodingOrAppBuilderQuery(lower: String, raw: String): Boolean {
+        return lower.contains("android app banao") || lower.contains("website banao") ||
+            lower.contains("app banao") || lower.contains("build an app") ||
+            lower.contains("create an app") || lower.contains("coding error") ||
+            lower.contains("fix this error") || lower.contains("debug") ||
+            raw.contains("ایپ بناؤ") || raw.contains("ویب سائٹ بناؤ") ||
+            raw.contains("کوڈنگ") || raw.contains("ایرر ٹھیک")
+    }
+
+    private fun matchesOpenCalculator(lower: String, raw: String): Boolean {
+        return lower == "calculator" || lower == "open calculator" ||
+            lower.contains("calculator kholo") || lower.contains("calculator open") ||
+            raw.contains("کیلکولیٹر کھولو")
     }
 
     private fun matchesCreatorQuery(lower: String, raw: String): Boolean {
@@ -438,16 +701,26 @@ class OfflineCommandEngine(
     private fun matchesGreeting(lower: String): Boolean {
         val exact = setOf(
             "hi", "hello", "hey", "hey baby", "baby", "salam", "assalam o alaikum",
-            "assalamualaikum", "aoa", "good morning", "good evening", "good afternoon"
+            "assalam-o-alaikum", "assalamualaikum", "aoa", "good morning", "good evening",
+            "good afternoon", "salam baby", "hello baby", "hey baby ai",
+            "السلام علیکم", "اسلام علیکم", "السلام و علیکم", "سلام", "ہیلو", "ہیلو بے بی",
+            "السلام علیکم بے بی"
         )
-        return lower in exact || lower == "السلام علیکم" || lower == "ہیلو"
+        return lower in exact
     }
 
     private fun matchesTimeQuery(lower: String, raw: String): Boolean {
+        if (lower.contains("alarm") || raw.contains("الارم") ||
+            lower.contains("timer") || raw.contains("ٹائمر") ||
+            lower.contains("remind") || raw.contains("یاد دلا")
+        ) {
+            return false
+        }
         return lower.contains("what time") || lower.contains("current time") ||
             lower.contains("time kya") || lower.contains("waqt kya") ||
             lower.contains("kitne baje") || lower == "time" ||
-            raw.contains("وقت") || raw.contains("بجے")
+            raw.contains("کیا وقت") || raw.contains("کتنے بجے") ||
+            raw.contains("وقت کیا") || raw.contains("ابھی وقت")
     }
 
     private fun matchesDateQuery(lower: String, raw: String): Boolean {
@@ -491,9 +764,11 @@ class OfflineCommandEngine(
     private fun extractTaskOrReminder(text: String): Pair<String, Boolean>? {
         val reminderPatterns = listOf(
             Regex("(?i)^remind me to\\s+(.+)"),
+            Regex("(?i)^(?:mujhe\\s+)?reminder\\s+(?:do|laga do|set karo):?\\s*(.+)"),
             Regex("(?i)^reminder:?\\s+(.+)"),
-            Regex("(?i)^yaad dilao(?: ke)?\\s+(.+)"),
-            Regex("^یاد دلاؤ(?: کہ)?\\s+(.+)")
+            Regex("(?i)^(?:mujhe\\s+)?yaad dilao(?: ke)?\\s+(.+)"),
+            Regex("^(?:مجھے\\s+)?یاد دلاؤ(?: کہ)?\\s+(.+)"),
+            Regex("^(?:مجھے\\s+)?ریمائنڈر\\s+(?:دو|لگا دو|سیٹ کرو):?\\s*(.+)")
         )
         for (p in reminderPatterns) {
             val match = p.find(text)?.groupValues?.get(1)?.trim()
@@ -518,8 +793,10 @@ class OfflineCommandEngine(
             var hour = match.groupValues[1].toIntOrNull() ?: 7
             val minute = match.groupValues[2].toIntOrNull() ?: 0
             val amPm = match.groupValues[3]
-            if (amPm == "pm" && hour in 1..11) hour += 12
-            if (amPm == "am" && hour == 12) hour = 0
+            val isPmHint = lower.contains("شام") || lower.contains("رات") || lower.contains("shaam") || lower.contains("raat")
+            val isAmHint = lower.contains("صبح") || lower.contains("subah")
+            if ((amPm == "pm" || (amPm.isBlank() && isPmHint)) && hour in 1..11) hour += 12
+            if ((amPm == "am" || (amPm.isBlank() && isAmHint)) && hour == 12) hour = 0
             return hour.coerceIn(0, 23) to minute.coerceIn(0, 59)
         }
         val cal = Calendar.getInstance().apply { add(Calendar.HOUR_OF_DAY, 1) }

@@ -99,6 +99,23 @@ class DeviceActionsHelper(private val context: Context) {
         }
     }
 
+    fun openWebSearch(query: String): Result<Unit> {
+        val clean = query.trim().ifBlank { return Result.failure(IllegalArgumentException("Empty search query")) }
+        return runCatching {
+            val intent = Intent(Intent.ACTION_WEB_SEARCH).apply {
+                putExtra(android.app.SearchManager.QUERY, clean)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.recoverCatching {
+            val uri = android.net.Uri.parse("https://www.google.com/search?q=" + android.net.Uri.encode(clean))
+            val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(browserIntent)
+        }
+    }
+
     fun setAlarm(hour: Int, minute: Int, message: String): Result<Unit> {
         return runCatching {
             val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {

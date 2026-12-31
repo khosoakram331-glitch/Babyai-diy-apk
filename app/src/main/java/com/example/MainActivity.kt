@@ -132,6 +132,9 @@ private fun BabyAiAppRoot(
     val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val streamingReply by viewModel.streamingReply.collectAsStateWithLifecycle()
     val isAiLoading by viewModel.isAiLoading.collectAsStateWithLifecycle()
+    val isUsingCloudVoice by viewModel.isUsingCloudVoice.collectAsStateWithLifecycle()
+    val aiError by viewModel.aiError.collectAsStateWithLifecycle()
+    val lastFailedQuery by viewModel.lastFailedQuery.collectAsStateWithLifecycle()
     val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val capturedNotifications by viewModel.capturedNotifications.collectAsStateWithLifecycle()
@@ -140,6 +143,7 @@ private fun BabyAiAppRoot(
     val lastPickedFile by viewModel.lastPickedFile.collectAsStateWithLifecycle()
     val calcOutput by viewModel.calcOutput.collectAsStateWithLifecycle()
     val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
+    val urduVoiceStatus by viewModel.urduVoiceStatus.collectAsStateWithLifecycle()
     val ttsReady by viewModel.ttsReady.collectAsStateWithLifecycle()
     val sttAvailable by viewModel.sttAvailable.collectAsStateWithLifecycle()
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
@@ -157,6 +161,7 @@ private fun BabyAiAppRoot(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasMicPermission = granted
+        viewModel.setMicPermissionGranted(granted)
         if (granted) {
             viewModel.toggleMic(hasMicPermission = true)
         } else {
@@ -189,10 +194,12 @@ private fun BabyAiAppRoot(
                         context,
                         Manifest.permission.RECORD_AUDIO
                     ) == PackageManager.PERMISSION_GRANTED
+                    viewModel.setMicPermissionGranted(hasMicPermission)
+                    viewModel.setAppInForeground(true)
                     viewModel.refreshDeviceState()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
-                    viewModel.voiceEngine.stopListening()
+                    viewModel.setAppInForeground(false)
                 }
                 else -> Unit
             }
@@ -202,8 +209,8 @@ private fun BabyAiAppRoot(
     }
 
     // Foreground-only "Hey Baby" wake polling when explicitly enabled
-    LaunchedEffect(settings.wakeWordEnabled, hasMicPermission, voiceState, isAiLoading) {
-        if (settings.wakeWordEnabled && hasMicPermission && !isAiLoading &&
+    LaunchedEffect(settings.wakeWordEnabled, settings.continuousVoiceMode, hasMicPermission, voiceState, isAiLoading) {
+        if (settings.wakeWordEnabled && !settings.continuousVoiceMode && hasMicPermission && !isAiLoading &&
             voiceState == com.example.core.VoiceState.IDLE &&
             lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         ) {
@@ -338,9 +345,19 @@ private fun BabyAiAppRoot(
                         latestAssistantMessage = latestAssistantMessage,
                         streamingReply = streamingReply,
                         isAiLoading = isAiLoading,
+                        isUsingCloudVoice = isUsingCloudVoice,
+                        aiError = aiError,
+                        canRetry = lastFailedQuery != null,
                         onMicClick = { viewModel.toggleMic(hasMicPermission) },
                         onSendText = { viewModel.submitUserInput(it) },
                         onToggleOfflineOnly = { viewModel.toggleOfflineOnlyMode() },
+                        onToggleContinuousVoice = {
+                            val next = !settings.continuousVoiceMode
+                            if (next && !hasMicPermission) {
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                            viewModel.setContinuousVoiceMode(next)
+                        },
                         onToggleMute = { viewModel.toggleMute() },
                         onToggleTheme = {
                             viewModel.updateThemeMode(if (isDarkTheme) ThemeMode.LIGHT else ThemeMode.DARK)
@@ -350,6 +367,8 @@ private fun BabyAiAppRoot(
                             viewModel.addNote("Baby AI Reply", content, "Assistant")
                         },
                         onOpenChatTab = { viewModel.selectTab(BabyAiTab.CHAT) },
+                        onRetryLastQuery = { viewModel.retryLastFailedQuery() },
+                        onDismissError = { viewModel.dismissAiError() },
                         onCopyFeedback = { viewModel.emitMessage(it) },
                         modifier = Modifier.weight(1f)
                     )
@@ -358,6 +377,8 @@ private fun BabyAiAppRoot(
                         messages = messages,
                         streamingReply = streamingReply,
                         isAiLoading = isAiLoading,
+                        aiError = aiError,
+                        canRetry = lastFailedQuery != null,
                         isOnline = isOnline,
                         offlineOnlyMode = settings.offlineOnlyMode,
                         voiceState = voiceState,
@@ -368,6 +389,8 @@ private fun BabyAiAppRoot(
                         onSaveAsNote = { content ->
                             viewModel.addNote("Chat Note", content, "Chat")
                         },
+                        onRetryLastQuery = { viewModel.retryLastFailedQuery() },
+                        onDismissError = { viewModel.dismissAiError() },
                         onRequestClearHistory = { viewModel.requestClearHistory() },
                         onCopyFeedback = { viewModel.emitMessage(it) },
                         modifier = Modifier.weight(1f)
@@ -413,6 +436,7 @@ private fun BabyAiAppRoot(
                     BabyAiTab.SETTINGS -> SettingsPrivacyScreen(
                         settings = settings,
                         availableVoices = availableVoices,
+                        urduVoiceStatus = urduVoiceStatus,
                         ttsReady = ttsReady,
                         sttAvailable = sttAvailable,
                         micPermissionGranted = hasMicPermission,
@@ -428,6 +452,13 @@ private fun BabyAiAppRoot(
                         onOpenTtsDownload = { viewModel.openTtsDownloadSettings() },
                         onToggleMute = { viewModel.toggleMute() },
                         onSetAutoSpeak = { viewModel.setAutoSpeak(it) },
+                        onSetUseNaturalCloudVoice = { viewModel.setUseNaturalCloudVoice(it) },
+                        onSetContinuousVoice = { enabled ->
+                            if (enabled && !hasMicPermission) {
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                            viewModel.setContinuousVoiceMode(enabled)
+                        },
                         onSetWakeWord = { enabled ->
                             if (enabled && !hasMicPermission) {
                                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)

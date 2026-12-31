@@ -28,6 +28,9 @@ class BabyAiRepository(
 
     suspend fun countMessages(): Int = dao.countMessages()
 
+    suspend fun getRecentMessagesOnce(limit: Int = 20): List<ChatMessageEntity> =
+        dao.getRecentMessagesOnce(limit)
+
     suspend fun clearMessages() = dao.clearMessages()
 
     suspend fun addNote(title: String, content: String, category: String = "General"): Long =

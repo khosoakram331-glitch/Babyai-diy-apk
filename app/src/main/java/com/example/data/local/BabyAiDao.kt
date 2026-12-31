@@ -19,6 +19,9 @@ interface BabyAiDao {
     @Query("SELECT COUNT(*) FROM chat_messages")
     suspend fun countMessages(): Int
 
+    @Query("SELECT * FROM (SELECT * FROM chat_messages ORDER BY timestamp DESC, id DESC LIMIT :limit) ORDER BY timestamp ASC, id ASC")
+    suspend fun getRecentMessagesOnce(limit: Int = 20): List<ChatMessageEntity>
+
     @Query("DELETE FROM chat_messages")
     suspend fun clearMessages()
 

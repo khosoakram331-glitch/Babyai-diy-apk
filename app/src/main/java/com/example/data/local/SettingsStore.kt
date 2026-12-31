@@ -28,22 +28,24 @@ enum class ThemeMode(val label: String) {
 }
 
 data class BabyAiSettings(
-    val userName: String = "Rehman",
+    val userName: String = "Rehman Khosa",
     val languageMode: LanguageMode = LanguageMode.AUTO,
     val themeMode: ThemeMode = ThemeMode.DARK,
-    val speechRate: Float = 1.0f,
-    val speechPitch: Float = 1.08f,
+    val speechRate: Float = 0.98f,
+    val speechPitch: Float = 1.06f,
     val preferredVoiceName: String = "",
     val ttsVolume: Float = 0.95f,
     val isMuted: Boolean = false,
     val autoSpeakReplies: Boolean = true,
     val wakeWordEnabled: Boolean = false,
-    val offlineOnlyMode: Boolean = true,
+    val offlineOnlyMode: Boolean = false,
     val memoryEnabled: Boolean = true,
     val confirmSensitiveActions: Boolean = true,
     val localModelName: String = "",
     val localModelUri: String = "",
-    val localModelSizeBytes: Long = 0L
+    val localModelSizeBytes: Long = 0L,
+    val useNaturalCloudVoice: Boolean = true,
+    val continuousVoiceMode: Boolean = false
 )
 
 class SettingsStore(private val context: Context) {
@@ -64,33 +66,37 @@ class SettingsStore(private val context: Context) {
         val LOCAL_MODEL_NAME = stringPreferencesKey("local_model_name")
         val LOCAL_MODEL_URI = stringPreferencesKey("local_model_uri")
         val LOCAL_MODEL_SIZE = longPreferencesKey("local_model_size_bytes")
+        val USE_NATURAL_CLOUD_VOICE = booleanPreferencesKey("use_natural_cloud_voice")
+        val CONTINUOUS_VOICE_MODE = booleanPreferencesKey("continuous_voice_mode")
     }
 
     val settingsFlow: Flow<BabyAiSettings> = context.babyAiSettingsStore.data.map { prefs ->
         val langName = prefs[Keys.LANGUAGE_MODE] ?: LanguageMode.AUTO.name
         val themeName = prefs[Keys.THEME_MODE] ?: ThemeMode.DARK.name
         BabyAiSettings(
-            userName = prefs[Keys.USER_NAME]?.takeIf { it.isNotBlank() } ?: "Rehman",
+            userName = prefs[Keys.USER_NAME]?.takeIf { it.isNotBlank() } ?: "Rehman Khosa",
             languageMode = runCatching { LanguageMode.valueOf(langName) }.getOrDefault(LanguageMode.AUTO),
             themeMode = runCatching { ThemeMode.valueOf(themeName) }.getOrDefault(ThemeMode.DARK),
-            speechRate = (prefs[Keys.SPEECH_RATE] ?: 1.0f).coerceIn(0.6f, 1.6f),
-            speechPitch = (prefs[Keys.SPEECH_PITCH] ?: 1.08f).coerceIn(0.8f, 1.4f),
+            speechRate = (prefs[Keys.SPEECH_RATE] ?: 0.98f).coerceIn(0.6f, 1.6f),
+            speechPitch = (prefs[Keys.SPEECH_PITCH] ?: 1.06f).coerceIn(0.8f, 1.4f),
             preferredVoiceName = prefs[Keys.PREFERRED_VOICE_NAME] ?: "",
             ttsVolume = (prefs[Keys.TTS_VOLUME] ?: 0.95f).coerceIn(0.1f, 1.0f),
             isMuted = prefs[Keys.IS_MUTED] ?: false,
             autoSpeakReplies = prefs[Keys.AUTO_SPEAK] ?: true,
             wakeWordEnabled = prefs[Keys.WAKE_WORD] ?: false,
-            offlineOnlyMode = prefs[Keys.OFFLINE_ONLY] ?: true,
+            offlineOnlyMode = prefs[Keys.OFFLINE_ONLY] ?: false,
             memoryEnabled = prefs[Keys.MEMORY_ENABLED] ?: true,
             confirmSensitiveActions = prefs[Keys.CONFIRM_SENSITIVE] ?: true,
             localModelName = prefs[Keys.LOCAL_MODEL_NAME] ?: "",
             localModelUri = prefs[Keys.LOCAL_MODEL_URI] ?: "",
-            localModelSizeBytes = prefs[Keys.LOCAL_MODEL_SIZE] ?: 0L
+            localModelSizeBytes = prefs[Keys.LOCAL_MODEL_SIZE] ?: 0L,
+            useNaturalCloudVoice = prefs[Keys.USE_NATURAL_CLOUD_VOICE] ?: true,
+            continuousVoiceMode = prefs[Keys.CONTINUOUS_VOICE_MODE] ?: false
         )
     }
 
     suspend fun updateUserName(name: String) {
-        context.babyAiSettingsStore.edit { it[Keys.USER_NAME] = name.trim().ifBlank { "Rehman" } }
+        context.babyAiSettingsStore.edit { it[Keys.USER_NAME] = name.trim().ifBlank { "Rehman Khosa" } }
     }
 
     suspend fun updateLanguageMode(mode: LanguageMode) {
@@ -155,5 +161,13 @@ class SettingsStore(private val context: Context) {
             it[Keys.LOCAL_MODEL_URI] = ""
             it[Keys.LOCAL_MODEL_SIZE] = 0L
         }
+    }
+
+    suspend fun setUseNaturalCloudVoice(enabled: Boolean) {
+        context.babyAiSettingsStore.edit { it[Keys.USE_NATURAL_CLOUD_VOICE] = enabled }
+    }
+
+    suspend fun setContinuousVoiceMode(enabled: Boolean) {
+        context.babyAiSettingsStore.edit { it[Keys.CONTINUOUS_VOICE_MODE] = enabled }
     }
 }

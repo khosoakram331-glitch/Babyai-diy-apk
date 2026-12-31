@@ -6,7 +6,8 @@ import kotlin.math.pow
 data class MathResult(val expression: String, val value: Double, val formatted: String)
 
 object MathEvaluator {
-    private val formatter = DecimalFormat("#,##0.######")
+    private val decimalFormatter: ThreadLocal<DecimalFormat> =
+        ThreadLocal.withInitial { DecimalFormat("#,##0.######") }
 
     private val percentOfRegex =
         Regex("(-?\\d+(?:\\.\\d+)?)\\s*%\\s*(?:of|ka|ki)\\s*(-?\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
@@ -107,7 +108,7 @@ object MathEvaluator {
         return if (kotlin.math.abs(value - rounded) < 1e-9 && kotlin.math.abs(rounded) < 1e15) {
             DecimalFormat("#,##0").format(rounded.toLong())
         } else {
-            formatter.format(value)
+            (decimalFormatter.get() ?: DecimalFormat("#,##0.######")).format(value)
         }
     }
 

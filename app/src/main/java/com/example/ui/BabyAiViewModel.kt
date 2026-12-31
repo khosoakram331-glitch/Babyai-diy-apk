@@ -12,6 +12,7 @@ import com.example.core.DetectedLang
 import com.example.core.DeviceActionsHelper
 import com.example.core.InstalledAppInfo
 import com.example.core.MathEvaluator
+import com.example.core.NaturalCloudVoicePlayer
 import com.example.core.NetworkMonitor
 import com.example.core.NotificationStore
 import com.example.core.OfflineAssistantEngine
@@ -19,6 +20,7 @@ import com.example.core.OfflineCommandEngine
 import com.example.core.OnlineAiBrainService
 import com.example.core.PendingSensitiveAction
 import com.example.core.SettingsShortcut
+import com.example.core.UrduVoiceStatus
 import com.example.core.VoiceEngine
 import com.example.core.VoiceOption
 import com.example.core.VoiceState
@@ -34,6 +36,7 @@ import com.example.data.local.TaskReminderEntity
 import com.example.data.local.ThemeMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -67,6 +70,13 @@ data class PickedFileInfo(
     val uriString: String
 )
 
+data class FailedAiQuery(
+    val prompt: String,
+    val lang: DetectedLang,
+    val codingFocus: Boolean = false,
+    val forceWebSearch: Boolean = false
+)
+
 class BabyAiViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = BabyAiDatabase.getInstance(application)
@@ -76,14 +86,28 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
     private val commandEngine = OfflineCommandEngine(deviceActions)
     private val networkMonitor = NetworkMonitor(application)
     private val onlineAiBrain = OnlineAiBrainService()
+    private val naturalVoicePlayer = NaturalCloudVoicePlayer()
+
+    private var cloudTtsJob: Job? = null
+    private var continuousListenJob: Job? = null
+    private var consecutiveSilentTurns = 0
+    private var appInForeground = true
+    private var micPermissionGranted = false
 
     val voiceEngine = VoiceEngine(
         context = application,
         onTranscriptReady = { transcript, _ ->
+            consecutiveSilentTurns = 0
             submitUserInput(transcript)
         },
         onVoiceError = { err ->
             emitMessage(err)
+        },
+        onTtsCompleted = {
+            scheduleContinuousListenIfEnabled(delayMs = 500L)
+        },
+        onSttSilence = {
+            handleContinuousSilence()
         }
     )
 
@@ -107,6 +131,7 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
     val partialTranscript: StateFlow<String> = voiceEngine.partialTranscript
     val audioLevel: StateFlow<Float> = voiceEngine.audioLevel
     val availableVoices: StateFlow<List<VoiceOption>> = voiceEngine.availableVoices
+    val urduVoiceStatus: StateFlow<UrduVoiceStatus> = voiceEngine.urduVoiceStatus
     val ttsReady: StateFlow<Boolean> = voiceEngine.ttsReady
     val sttAvailable: StateFlow<Boolean> = voiceEngine.sttAvailable
     val capturedNotifications: StateFlow<List<CapturedNotification>> = NotificationStore.notifications
@@ -122,6 +147,12 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _aiError = MutableStateFlow<String?>(null)
     val aiError: StateFlow<String?> = _aiError.asStateFlow()
+
+    private val _lastFailedQuery = MutableStateFlow<FailedAiQuery?>(null)
+    val lastFailedQuery: StateFlow<FailedAiQuery?> = _lastFailedQuery.asStateFlow()
+
+    private val _isUsingCloudVoice = MutableStateFlow(false)
+    val isUsingCloudVoice: StateFlow<Boolean> = _isUsingCloudVoice.asStateFlow()
 
     private val _pendingConfirmation = MutableStateFlow<PendingSensitiveAction?>(null)
     val pendingConfirmation: StateFlow<PendingSensitiveAction?> = _pendingConfirmation.asStateFlow()
@@ -156,14 +187,14 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
             _installedApps.value = deviceActions.getLaunchableApps()
         }
         viewModelScope.launch {
-            // Seed a warm first-launch welcome message only when the database has zero messages.
+            // Seed a warm first-launch Urdu welcome message only when the database has zero messages.
             if (repository.countMessages() == 0) {
                 val name = settings.value.userName
                 repository.addMessage(
                     role = "assistant",
-                    text = "Assalam-o-Alaikum $name! Main Baby AI hoon — ab 100% Offline-First mode mein! Voice commands, notes, reminders, alarms, calculator, unit converter, YouTube/editing/prompt/script/code templates, Android fixes, memory, apps aur settings sab bina internet ke kaam karte hain.",
-                    source = "offline_brain",
-                    languageTag = "ru"
+                    text = "السلام علیکم $name! میں بے بی اے آئی (ورژن 2.1) ہوں — مجھے Rehman Khosa نے بنایا ہے۔ مجھ سے قدرتی پاکستانی اردو، رومن اردو یا انگلش میں بول کر یا لکھ کر بات کریں۔ انٹرنیٹ آن ہونے پر آن لائن AI، لائیو انٹرنیٹ سرچ اور قدرتی فی میل اردو آواز کام کرتی ہے، اور آف لائن میں الارم، نوٹس، ٹاسکس، کیلکولیٹر اور ڈیوائس کمانڈز فوراً دستیاب ہیں۔",
+                    source = "offline_cmd",
+                    languageTag = "ur"
                 )
             }
         }
@@ -181,25 +212,167 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setAppInForeground(inForeground: Boolean) {
+        appInForeground = inForeground
+        if (!inForeground) {
+            stopAllSpeech()
+        }
+    }
+
+    fun setMicPermissionGranted(granted: Boolean) {
+        micPermissionGranted = granted
+    }
+
     fun toggleMic(hasMicPermission: Boolean) {
+        micPermissionGranted = hasMicPermission
+        continuousListenJob?.cancel()
+        continuousListenJob = null
+        consecutiveSilentTurns = 0
         val state = voiceState.value
-        if (state == VoiceState.LISTENING || state == VoiceState.SPEAKING || state == VoiceState.WAKE_LISTENING) {
-            voiceEngine.stopListening()
-            voiceEngine.stopSpeaking()
+        if (_isUsingCloudVoice.value ||
+            state == VoiceState.LISTENING ||
+            state == VoiceState.SPEAKING ||
+            state == VoiceState.WAKE_LISTENING
+        ) {
+            stopAllSpeech()
             return
         }
         if (!hasMicPermission) {
             _events.tryEmit(UiEvent.RequestMicPermission)
             return
         }
-        voiceEngine.startListening(settings.value.languageMode, wakeMode = false)
+        val preferOffline = settings.value.offlineOnlyMode || !networkMonitor.checkCurrentConnectivity()
+        voiceEngine.startListening(settings.value.languageMode, wakeMode = false, preferOffline = preferOffline)
+    }
+
+    fun stopAllSpeech() {
+        continuousListenJob?.cancel()
+        continuousListenJob = null
+        cloudTtsJob?.cancel()
+        cloudTtsJob = null
+        naturalVoicePlayer.stop()
+        _isUsingCloudVoice.value = false
+        voiceEngine.stopListening()
+        voiceEngine.stopSpeaking()
+    }
+
+    private fun handleContinuousSilence() {
+        val current = settings.value
+        if (!current.continuousVoiceMode || !appInForeground || !micPermissionGranted) return
+        consecutiveSilentTurns += 1
+        if (consecutiveSilentTurns < 3) {
+            scheduleContinuousListenIfEnabled(delayMs = 700L)
+        } else {
+            consecutiveSilentTurns = 0
+            emitMessage(
+                if (current.languageMode == LanguageMode.ENGLISH) {
+                    "Continuous voice paused after 3 silent turns. Tap mic to resume."
+                } else {
+                    "مسلسل گفتگو خاموشی کی وجہ سے روک دی گئی ہے۔ دوبارہ شروع کرنے کے لیے مائیک دبائیں۔"
+                }
+            )
+        }
+    }
+
+    private fun scheduleContinuousListenIfEnabled(delayMs: Long) {
+        val current = settings.value
+        if (!current.continuousVoiceMode || !appInForeground || !micPermissionGranted) return
+        if (current.isMuted || _isAiLoading.value || _isUsingCloudVoice.value) return
+        if (consecutiveSilentTurns >= 3) return
+        continuousListenJob?.cancel()
+        continuousListenJob = viewModelScope.launch {
+            delay(delayMs)
+            val s = settings.value
+            if (s.continuousVoiceMode && appInForeground && micPermissionGranted &&
+                !_isAiLoading.value && !_isUsingCloudVoice.value &&
+                voiceState.value == VoiceState.IDLE
+            ) {
+                val preferOffline = s.offlineOnlyMode || !networkMonitor.checkCurrentConnectivity()
+                voiceEngine.startListening(s.languageMode, wakeMode = false, preferOffline = preferOffline)
+            }
+        }
+    }
+
+    private fun speakReply(
+        text: String,
+        languageTag: String,
+        forceSpeak: Boolean = false,
+        preferOffline: Boolean = settings.value.offlineOnlyMode
+    ) {
+        val current = settings.value
+        if (!forceSpeak && (current.isMuted || !current.autoSpeakReplies)) {
+            if (!current.isMuted && !forceSpeak) {
+                scheduleContinuousListenIfEnabled(delayMs = 600L)
+            }
+            return
+        }
+
+        cloudTtsJob?.cancel()
+        naturalVoicePlayer.stop()
+        voiceEngine.stopSpeaking()
+
+        val canUseCloudVoice = current.useNaturalCloudVoice &&
+            !current.offlineOnlyMode &&
+            !preferOffline &&
+            networkMonitor.checkCurrentConnectivity()
+
+        if (canUseCloudVoice) {
+            _isUsingCloudVoice.value = true
+            cloudTtsJob = viewModelScope.launch {
+                val result = naturalVoicePlayer.speakWithGeminiTts(
+                    rawText = text,
+                    languageTag = languageTag,
+                    volume = current.ttsVolume,
+                    onPlaybackStarted = {
+                        voiceEngine.setExternalSpeakingState(true)
+                    },
+                    onPlaybackFinished = {
+                        _isUsingCloudVoice.value = false
+                        voiceEngine.setExternalSpeakingState(false)
+                        scheduleContinuousListenIfEnabled(delayMs = 450L)
+                    }
+                )
+                if (result.isFailure) {
+                    _isUsingCloudVoice.value = false
+                    voiceEngine.setExternalSpeakingState(false)
+                    voiceEngine.speak(text, languageTag, forceSpeak = true, preferOffline = false)
+                } else {
+                    _isUsingCloudVoice.value = false
+                }
+            }
+        } else {
+            _isUsingCloudVoice.value = false
+            voiceEngine.speak(text, languageTag, forceSpeak = forceSpeak, preferOffline = preferOffline)
+        }
     }
 
     fun startWakeListeningIfEnabled(hasMicPermission: Boolean) {
-        if (!hasMicPermission || !settings.value.wakeWordEnabled) return
-        if (voiceState.value == VoiceState.IDLE && !_isAiLoading.value) {
-            voiceEngine.startListening(settings.value.languageMode, wakeMode = true)
+        micPermissionGranted = hasMicPermission
+        if (!hasMicPermission || !settings.value.wakeWordEnabled || settings.value.continuousVoiceMode) return
+        if (voiceState.value == VoiceState.IDLE && !_isAiLoading.value && !_isUsingCloudVoice.value) {
+            val preferOffline = settings.value.offlineOnlyMode || !networkMonitor.checkCurrentConnectivity()
+            voiceEngine.startListening(settings.value.languageMode, wakeMode = true, preferOffline = preferOffline)
         }
+    }
+
+    fun retryLastFailedQuery() {
+        val failed = _lastFailedQuery.value ?: return
+        if (_isAiLoading.value) return
+        _aiError.value = null
+        _lastFailedQuery.value = null
+        viewModelScope.launch {
+            handleAiBrainQuery(
+                prompt = failed.prompt,
+                lang = failed.lang,
+                codingFocus = failed.codingFocus,
+                forceWebSearch = failed.forceWebSearch
+            )
+        }
+    }
+
+    fun dismissAiError() {
+        _aiError.value = null
+        _lastFailedQuery.value = null
     }
 
     fun submitUserInput(rawText: String, switchToChat: Boolean = false) {
@@ -207,6 +380,7 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
         if (input.isBlank()) return
         if (switchToChat) _activeTab.value = BabyAiTab.CHAT
         _aiError.value = null
+        _lastFailedQuery.value = null
 
         viewModelScope.launch {
             val currentSettings = settings.value
@@ -239,6 +413,17 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
                         val volMsg = deviceActions.adjustMediaVolume(dir)
                         emitMessage(volMsg)
                     }
+                    outcome.switchLanguageMode?.let { mode ->
+                        settingsStore.updateLanguageMode(mode)
+                    }
+                    if (outcome.openBuiltInCalculator) {
+                        _activeTab.value = BabyAiTab.BRAIN
+                    }
+                    outcome.webSearchBrowserQuery?.let { query ->
+                        deviceActions.openWebSearch(query).onFailure {
+                            emitMessage("Could not open browser for web search.")
+                        }
+                    }
                     if (outcome.triggerFileSearch) {
                         _events.tryEmit(UiEvent.RequestFilePicker)
                     }
@@ -247,13 +432,26 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
                         val granted = NotificationStore.isAccessGranted(getApplication())
                         _notificationAccessGranted.value = granted
                         finalReply = if (!granted) {
-                            "Notification Access is not enabled yet, ${currentSettings.userName}. Open Tasks → Device Actions → Notification Access to allow Baby AI to read recent notifications locally."
+                            when (outcome.language) {
+                                DetectedLang.URDU -> "نوٹیفیکیشن ایکسس ابھی آن نہیں ہے۔ Tasks ٹیب سے Notification Access آن کریں۔"
+                                DetectedLang.ROMAN_URDU -> "Notification Access abhi on nahi hai, ${currentSettings.userName}. Tasks → Device Actions se on karein."
+                                DetectedLang.ENGLISH -> "Notification Access is not enabled yet, ${currentSettings.userName}. Open Tasks → Device Actions → Notification Access to allow Baby AI to read recent notifications locally."
+                            }
                         } else {
                             val list = capturedNotifications.value
                             if (list.isEmpty()) {
-                                "Notification Access is active, but no new notifications have arrived yet while Baby AI was running."
+                                when (outcome.language) {
+                                    DetectedLang.URDU -> "نوٹیفیکیشن ایکسس آن ہے، مگر ابھی کوئی نیا نوٹیفیکیشن موصول نہیں ہوا۔"
+                                    DetectedLang.ROMAN_URDU -> "Notification Access active hai, lekin abhi koi naya notification nahi aaya."
+                                    DetectedLang.ENGLISH -> "Notification Access is active, but no new notifications have arrived yet while Baby AI was running."
+                                }
                             } else {
-                                "Latest local notifications:\n" + list.take(5).joinToString("\n") {
+                                val header = when (outcome.language) {
+                                    DetectedLang.URDU -> "تازہ نوٹیفیکیشنز:\n"
+                                    DetectedLang.ROMAN_URDU -> "Taza local notifications:\n"
+                                    DetectedLang.ENGLISH -> "Latest local notifications:\n"
+                                }
+                                header + list.take(5).joinToString("\n") {
                                     "• ${it.appName}: ${it.title} — ${it.text}"
                                 }
                             }
@@ -266,7 +464,7 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
                         languageTag = outcome.language.tag
                     )
                     voiceEngine.setIdle()
-                    voiceEngine.speak(finalReply, outcome.language.tag)
+                    speakReply(finalReply, outcome.language.tag)
                 }
 
                 is CommandOutcome.ConfirmRequired -> {
@@ -278,17 +476,27 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     _pendingConfirmation.value = outcome.action
                     voiceEngine.setIdle()
-                    voiceEngine.speak(outcome.previewReply, outcome.language.tag)
+                    speakReply(outcome.previewReply, outcome.language.tag)
                 }
 
                 is CommandOutcome.PassToAiBrain -> {
-                    handleAiBrainQuery(input, outcome.language)
+                    handleAiBrainQuery(
+                        prompt = outcome.effectivePrompt.ifBlank { input },
+                        lang = outcome.language,
+                        codingFocus = outcome.codingFocus,
+                        forceWebSearch = outcome.forceWebSearch
+                    )
                 }
             }
         }
     }
 
-    private suspend fun handleAiBrainQuery(prompt: String, lang: DetectedLang) {
+    private suspend fun handleAiBrainQuery(
+        prompt: String,
+        lang: DetectedLang,
+        codingFocus: Boolean = false,
+        forceWebSearch: Boolean = false
+    ) {
         val currentSettings = settings.value
         val online = networkMonitor.checkCurrentConnectivity()
 
@@ -308,7 +516,7 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
                 languageTag = lang.tag
             )
             voiceEngine.setIdle()
-            voiceEngine.speak(reply, lang.tag)
+            speakReply(reply, lang.tag, preferOffline = true)
             return
         }
 
@@ -320,30 +528,46 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 emptyList()
             }
-            val fullText = onlineAiBrain.streamReply(
+            val recentDbMessages = repository.getRecentMessagesOnce(limit = 18)
+            val result = onlineAiBrain.streamReply(
                 prompt = prompt,
                 userName = currentSettings.userName,
                 languageMode = currentSettings.languageMode,
+                detectedLang = lang,
                 memories = activeMemories,
-                recentHistory = messages.value,
+                recentHistory = recentDbMessages,
+                codingFocus = codingFocus,
+                forceWebSearch = forceWebSearch,
                 onDelta = { partial ->
                     _streamingReply.value = partial
                 }
             )
+            val fullText = result.text
             _streamingReply.value = null
             _isAiLoading.value = false
             if (fullText.isNotBlank()) {
+                _aiError.value = null
+                _lastFailedQuery.value = null
+                val replyLangTag = when {
+                    fullText.any { it in '\u0600'..'\u06FF' } -> "ur"
+                    else -> lang.tag
+                }
                 repository.addMessage(
                     role = "assistant",
                     text = fullText,
                     source = "online_ai",
-                    languageTag = lang.tag
+                    languageTag = replyLangTag
                 )
                 voiceEngine.setIdle()
-                voiceEngine.speak(fullText, lang.tag)
+                speakReply(fullText, replyLangTag, preferOffline = false)
             } else {
-                val msg = "Baby AI received an empty reply from the online AI model. Please try again."
+                val msg = when (lang) {
+                    DetectedLang.URDU -> "آن لائن اے آئی نے خالی جواب بھیجا۔ ذرا دوبارہ کوشش کریں۔"
+                    DetectedLang.ROMAN_URDU -> "Online AI ne khali jawab bheja. Zara dobara koshish karein."
+                    DetectedLang.ENGLISH -> "Baby AI received an empty reply from the online AI model. Please tap Retry."
+                }
                 _aiError.value = msg
+                _lastFailedQuery.value = FailedAiQuery(prompt, lang, codingFocus, forceWebSearch)
                 voiceEngine.setIdle()
                 emitMessage(msg)
             }
@@ -351,9 +575,10 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
             Log.e(TAG, "Online AI timed out", e)
             _streamingReply.value = null
             _isAiLoading.value = false
-            val msg = "The online AI request timed out. Check your connection or try a shorter prompt."
+            val msg = onlineAiBrain.formatFriendlyError(e, lang)
             _aiError.value = msg
-            repository.addMessage(role = "assistant", text = msg, source = "system_info", languageTag = "en")
+            _lastFailedQuery.value = FailedAiQuery(prompt, lang, codingFocus, forceWebSearch)
+            repository.addMessage(role = "assistant", text = msg, source = "system_info", languageTag = lang.tag)
             voiceEngine.setIdle()
         } catch (e: CancellationException) {
             _streamingReply.value = null
@@ -364,9 +589,10 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
             Log.e(TAG, "Online AI failed", e)
             _streamingReply.value = null
             _isAiLoading.value = false
-            val msg = "Online AI error: ${e.localizedMessage ?: "Unable to reach AI Brain."}"
+            val msg = onlineAiBrain.formatFriendlyError(e, lang)
             _aiError.value = msg
-            repository.addMessage(role = "assistant", text = msg, source = "system_info", languageTag = "en")
+            _lastFailedQuery.value = FailedAiQuery(prompt, lang, codingFocus, forceWebSearch)
+            repository.addMessage(role = "assistant", text = msg, source = "system_info", languageTag = lang.tag)
             voiceEngine.setIdle()
         }
     }
@@ -613,18 +839,33 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // Voice Replay & Settings Mutators
-    fun speakMessage(text: String, languageTag: String = "en") {
-        voiceEngine.speak(text, languageTag, forceSpeak = true)
+    fun speakMessage(text: String, languageTag: String = "ur") {
+        speakReply(text, languageTag, forceSpeak = true)
     }
 
     fun testSelectedVoice() {
         val name = settings.value.userName
-        val sample = when (settings.value.languageMode) {
-            LanguageMode.URDU -> "السلام علیکم $name، میں بے بی اے آئی ہوں۔ میری آواز کیسی لگ رہی ہے؟"
-            LanguageMode.ROMAN_URDU -> "Assalam-o-Alaikum $name, main Baby AI hoon. Kya aap mujhe saaf sun pa rahe hain?"
-            else -> "Hello $name! I am Baby AI, your personal smart assistant. Ready whenever you are."
+        val mode = settings.value.languageMode
+        val sample = when (mode) {
+            LanguageMode.URDU, LanguageMode.AUTO ->
+                "السلام علیکم $name! میں بے بی اے آئی ہوں۔ مجھے Rehman Khosa نے بنایا ہے۔ کیا میری قدرتی اردو آواز صاف سنائی دے رہی ہے؟"
+            LanguageMode.ROMAN_URDU ->
+                "Assalam-o-Alaikum $name, main Baby AI hoon. Mujhe Rehman Khosa ne banaya hai. Kya aap mujhe saaf sun pa rahe hain?"
+            LanguageMode.ENGLISH ->
+                "Hello $name! I am Baby AI, your personal smart assistant created by Rehman Khosa. Ready whenever you are."
         }
-        voiceEngine.speak(sample, if (settings.value.languageMode == LanguageMode.URDU) "ur" else "en", forceSpeak = true)
+        val tag = when (mode) {
+            LanguageMode.ENGLISH -> "en"
+            LanguageMode.ROMAN_URDU -> "ru"
+            else -> "ur"
+        }
+        speakReply(sample, tag, forceSpeak = true)
+    }
+
+    fun openWebSearch(query: String) {
+        deviceActions.openWebSearch(query).onFailure {
+            emitMessage("Could not open browser for search.")
+        }
     }
 
     fun updateUserName(name: String) = viewModelScope.launch { settingsStore.updateUserName(name) }
@@ -637,9 +878,26 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleMute() = viewModelScope.launch {
         val next = !settings.value.isMuted
         settingsStore.setMuted(next)
-        if (next) voiceEngine.stopSpeaking()
+        if (next) stopAllSpeech()
     }
     fun setAutoSpeak(enabled: Boolean) = viewModelScope.launch { settingsStore.setAutoSpeak(enabled) }
+    fun setUseNaturalCloudVoice(enabled: Boolean) = viewModelScope.launch { settingsStore.setUseNaturalCloudVoice(enabled) }
+    fun setContinuousVoiceMode(enabled: Boolean) = viewModelScope.launch {
+        consecutiveSilentTurns = 0
+        settingsStore.setContinuousVoiceMode(enabled)
+        if (!enabled) {
+            continuousListenJob?.cancel()
+            continuousListenJob = null
+        } else {
+            emitMessage(
+                if (settings.value.languageMode == LanguageMode.ENGLISH) {
+                    "Continuous voice enabled while app is open."
+                } else {
+                    "مسلسل اردو گفتگو آن ہو گئی ہے۔ ایپ کھلی رہنے پر میں خود سنتی رہوں گی۔"
+                }
+            )
+        }
+    }
     fun setWakeWordEnabled(enabled: Boolean) = viewModelScope.launch { settingsStore.setWakeWordEnabled(enabled) }
     fun toggleOfflineOnlyMode() = viewModelScope.launch {
         val next = !settings.value.offlineOnlyMode
@@ -662,6 +920,9 @@ class BabyAiViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        continuousListenJob?.cancel()
+        cloudTtsJob?.cancel()
+        naturalVoicePlayer.stop()
         voiceEngine.release()
         networkMonitor.unregister()
     }

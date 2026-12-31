@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.SettingsShortcut
+import com.example.core.UrduVoiceStatus
 import com.example.core.VoiceOption
 import com.example.data.local.BabyAiSettings
 import com.example.data.local.LanguageMode
@@ -75,6 +76,7 @@ import java.util.Locale
 fun SettingsPrivacyScreen(
     settings: BabyAiSettings,
     availableVoices: List<VoiceOption>,
+    urduVoiceStatus: UrduVoiceStatus,
     ttsReady: Boolean,
     sttAvailable: Boolean,
     micPermissionGranted: Boolean,
@@ -90,6 +92,8 @@ fun SettingsPrivacyScreen(
     onOpenTtsDownload: () -> Unit,
     onToggleMute: () -> Unit,
     onSetAutoSpeak: (Boolean) -> Unit,
+    onSetUseNaturalCloudVoice: (Boolean) -> Unit,
+    onSetContinuousVoice: (Boolean) -> Unit,
     onSetWakeWord: (Boolean) -> Unit,
     onSetOfflineOnly: (Boolean) -> Unit,
     onSetMemoryEnabled: (Boolean) -> Unit,
@@ -135,7 +139,7 @@ fun SettingsPrivacyScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "All preferences are stored locally on your device",
+                    text = "Baby AI • Version 2.1 • Created by Rehman Khosa",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -256,6 +260,33 @@ fun SettingsPrivacyScreen(
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
+                val urduTint = when (urduVoiceStatus) {
+                    UrduVoiceStatus.OFFLINE_READY -> OfflineTeal
+                    UrduVoiceStatus.ONLINE_ONLY -> SapphireBlue
+                    UrduVoiceStatus.HINDI_FALLBACK, UrduVoiceStatus.CHECKING -> AmberNotice
+                    UrduVoiceStatus.MISSING -> MaterialTheme.colorScheme.error
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = urduTint.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, urduTint.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            text = urduVoiceStatus.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = urduTint,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = urduVoiceStatus.urduLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
                 TextButton(
                     onClick = onOpenTtsDownload,
                     modifier = Modifier.testTag("download_tts_pack_button")
@@ -301,6 +332,18 @@ fun SettingsPrivacyScreen(
                 )
 
                 SettingToggleRow(
+                    title = "Natural Cloud Female Voice (Pakistani Urdu)",
+                    subtitle = "Uses Gemini natural female Urdu voice when online; auto-falls back to offline device TTS",
+                    checked = settings.useNaturalCloudVoice,
+                    onCheckedChange = onSetUseNaturalCloudVoice
+                )
+                SettingToggleRow(
+                    title = "Continuous Voice Conversation",
+                    subtitle = "Re-opens mic after Baby finishes speaking while app is open (stops after 3 silent turns)",
+                    checked = settings.continuousVoiceMode,
+                    onCheckedChange = onSetContinuousVoice
+                )
+                SettingToggleRow(
                     title = "Auto-Speak Replies",
                     subtitle = "Automatically speak Baby AI's responses",
                     checked = settings.autoSpeakReplies,
@@ -308,13 +351,13 @@ fun SettingsPrivacyScreen(
                 )
                 SettingToggleRow(
                     title = "Mute Voice Output",
-                    subtitle = "Silence TTS while keeping chat visible",
+                    subtitle = "Silence voice playback while keeping chat visible",
                     checked = settings.isMuted,
                     onCheckedChange = { onToggleMute() }
                 )
                 SettingToggleRow(
                     title = "In-App \"Hey Baby\" Wake Word",
-                    subtitle = "Listens only while app is open & screen is on (saves battery vs background service)",
+                    subtitle = "Listens only while app is open & screen is on (saves battery on Infinix Hot 40i / Android 13)",
                     checked = settings.wakeWordEnabled,
                     onCheckedChange = onSetWakeWord
                 )
@@ -425,25 +468,25 @@ fun SettingsPrivacyScreen(
             // 6. Honest Feature Status Matrix
             SettingsSectionCard(title = "Honest Feature Status", icon = Icons.Rounded.Info) {
                 StatusMatrixRow(
-                    label = "Offline Brain: YouTube Packs, Editing Plans, Prompts, Scripts, Code Blueprints, Android Fixes, Unit Converter & Local Search",
-                    status = "Implemented (100% offline)",
+                    label = "Pakistani Urdu AI Brain, Coding & Live Google Search",
+                    status = "Active online via Firebase AI Logic + Tool.googleSearch() (requires internet)",
+                    color = SapphireBlue,
+                    icon = Icons.Rounded.Cloud
+                )
+                StatusMatrixRow(
+                    label = "Realistic Female Urdu Voice + Continuous Foreground Chat",
+                    status = "Active — cloud voice online (Aoede ur-PK) with automatic offline device TTS fallback",
                     color = OfflineTeal,
                     icon = Icons.Rounded.CheckCircle
                 )
                 StatusMatrixRow(
-                    label = "Offline Commands, Calculator, Notes, Tasks, Memory & History",
-                    status = "Implemented (default offline)",
+                    label = "Offline Commands, Calculator, Unit Converter, Notes, Tasks & Local Memory",
+                    status = "Implemented (works without internet)",
                     color = OfflineTeal,
                     icon = Icons.Rounded.CheckCircle
                 )
                 StatusMatrixRow(
-                    label = "Device Speech-to-Text (prefer offline) & Female/Urdu TTS",
-                    status = "Implemented (install device voice pack)",
-                    color = OfflineTeal,
-                    icon = Icons.Rounded.CheckCircle
-                )
-                StatusMatrixRow(
-                    label = "Open Apps, Alarms, Timers, Settings, Volume, Flashlight, SAF Files",
+                    label = "Open Apps, Web Search Intent, Alarms, Timers, Settings, Volume, Flashlight & SAF Files",
                     status = "Implemented",
                     color = OfflineTeal,
                     icon = Icons.Rounded.CheckCircle
@@ -455,20 +498,14 @@ fun SettingsPrivacyScreen(
                     icon = Icons.Rounded.CheckCircle
                 )
                 StatusMatrixRow(
-                    label = "Optional Cloud LLM Boost (Open-ended essays/Q&A)",
-                    status = "OFF by default (toggle Online if desired)",
-                    color = SapphireBlue,
-                    icon = Icons.Rounded.Cloud
-                )
-                StatusMatrixRow(
-                    label = "Offline Local GGUF / MediaPipe LLM Inference Runtime",
-                    status = "Planned native C++ module",
+                    label = "Bundled Offline Local LLM (.gguf / MediaPipe Runtime)",
+                    status = "Not yet integrated (file picker tracks model only; internet required for full AI)",
                     color = AmberNotice,
                     icon = Icons.Rounded.Pending
                 )
                 StatusMatrixRow(
                     label = "Always-On Screen-Off DSP \"Hey Baby\" Hotword",
-                    status = "In-app foreground only",
+                    status = "In-app foreground only (saves RAM & battery on Infinix Hot 40i)",
                     color = AmberNotice,
                     icon = Icons.Rounded.Mic
                 )

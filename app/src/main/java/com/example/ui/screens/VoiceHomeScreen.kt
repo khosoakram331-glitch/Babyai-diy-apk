@@ -9,6 +9,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,19 +33,28 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TaskAlt
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +81,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -86,6 +98,7 @@ import com.example.ui.theme.OfflineTeal
 import com.example.ui.theme.SapphireBlue
 import com.example.ui.theme.SpeakingRose
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceHomeScreen(
     settings: BabyAiSettings,
@@ -97,14 +110,20 @@ fun VoiceHomeScreen(
     latestAssistantMessage: ChatMessageEntity?,
     streamingReply: String?,
     isAiLoading: Boolean,
+    isUsingCloudVoice: Boolean,
+    aiError: String?,
+    canRetry: Boolean,
     onMicClick: () -> Unit,
     onSendText: (String) -> Unit,
     onToggleOfflineOnly: () -> Unit,
+    onToggleContinuousVoice: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleTheme: () -> Unit,
     onSpeakText: (String, String) -> Unit,
     onSaveAsNote: (String) -> Unit,
     onOpenChatTab: () -> Unit,
+    onRetryLastQuery: () -> Unit,
+    onDismissError: () -> Unit,
     onCopyFeedback: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -112,21 +131,55 @@ fun VoiceHomeScreen(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
+    val isUrduUi = settings.languageMode == LanguageMode.URDU || settings.languageMode == LanguageMode.AUTO
+
     val greeting = when (settings.languageMode) {
-        LanguageMode.URDU -> "السلام علیکم، ${settings.userName}"
-        LanguageMode.ROMAN_URDU -> "Salam, ${settings.userName}"
-        else -> "Hey, ${settings.userName}"
+        LanguageMode.URDU, LanguageMode.AUTO -> "السلام علیکم، ${settings.userName}"
+        LanguageMode.ROMAN_URDU -> "Assalam-o-Alaikum, ${settings.userName}"
+        LanguageMode.ENGLISH -> "Hey, ${settings.userName}"
     }
 
     val statusSubtitle = when (voiceState) {
-        VoiceState.LISTENING -> if (partialTranscript.isNotBlank()) "\"$partialTranscript\"" else "Listening to you..."
-        VoiceState.WAKE_LISTENING -> "Say \"Hey Baby\" anytime (in-app)"
-        VoiceState.PROCESSING -> if (isAiLoading) "Thinking..." else "Processing command..."
-        VoiceState.SPEAKING -> "Speaking — tap mic to interrupt"
+        VoiceState.LISTENING -> if (partialTranscript.isNotBlank()) {
+            "\"$partialTranscript\""
+        } else if (isUrduUi) {
+            "میں سن رہی ہوں... اردو یا انگلش میں بولیں"
+        } else {
+            "Listening to you..."
+        }
+        VoiceState.WAKE_LISTENING -> if (isUrduUi) {
+            "\"Hey Baby\" یا \"بے بی\" کہیں"
+        } else {
+            "Say \"Hey Baby\" anytime (in-app)"
+        }
+        VoiceState.PROCESSING -> when {
+            isAiLoading && isUrduUi -> "سوچ رہی ہوں..."
+            isAiLoading -> "Thinking..."
+            isUrduUi -> "آپ کی بات سمجھ رہی ہوں..."
+            else -> "Processing command..."
+        }
+        VoiceState.SPEAKING -> when {
+            isUsingCloudVoice && isUrduUi -> "قدرتی اردو آواز • روکنے کے لیے مائیک دبائیں"
+            isUsingCloudVoice -> "Natural Urdu Voice — tap mic to interrupt"
+            isUrduUi -> "آف لائن آواز • روکنے کے لیے مائیک دبائیں"
+            else -> "Device Voice — tap mic to interrupt"
+        }
         VoiceState.IDLE -> when {
-            settings.offlineOnlyMode -> "100% Offline Mode • All local tools ready"
-            isOnline -> "Hybrid Ready • Offline Tools + Online AI"
-            else -> "No Internet • Offline Brain Active"
+            settings.offlineOnlyMode -> if (isUrduUi) {
+                "آف لائن موڈ • لوکل کمانڈز تیار ہیں"
+            } else {
+                "Offline Mode • Local commands ready"
+            }
+            isOnline -> if (isUrduUi) {
+                "آن لائن AI تیار ہے • اردو گفتگو آن"
+            } else {
+                "Online AI Ready • Urdu & English active"
+            }
+            else -> if (isUrduUi) {
+                "انٹرنیٹ بند ہے • مکمل AI کے لیے نیٹ آن کریں"
+            } else {
+                "No Internet • Internet needed for live AI"
+            }
         }
     }
 
@@ -216,12 +269,56 @@ fun VoiceHomeScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Offline / Online Live Status Pill
-            OfflineStatusPill(
-                isOnline = isOnline,
-                offlineOnlyMode = settings.offlineOnlyMode,
-                onClick = onToggleOfflineOnly
-            )
+            // Offline / Online Live Status Pill + Continuous Voice Toggle Chip
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OfflineStatusPill(
+                    isOnline = isOnline,
+                    offlineOnlyMode = settings.offlineOnlyMode,
+                    onClick = onToggleOfflineOnly
+                )
+                Surface(
+                    onClick = onToggleContinuousVoice,
+                    shape = RoundedCornerShape(50),
+                    color = if (settings.continuousVoiceMode) {
+                        AuroraViolet.copy(alpha = 0.2f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainer
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (settings.continuousVoiceMode) AuroraViolet else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier.testTag("continuous_voice_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = if (settings.continuousVoiceMode) AuroraViolet else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isUrduUi) {
+                                if (settings.continuousVoiceMode) "مسلسل آن" else "مسلسل گفتگو"
+                            } else {
+                                if (settings.continuousVoiceMode) "Continuous ON" else "Continuous"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (settings.continuousVoiceMode) AuroraViolet else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -236,7 +333,7 @@ fun VoiceHomeScreen(
 
             Text(
                 text = statusSubtitle,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.ContentOrLtr),
                 color = if (voiceState == VoiceState.LISTENING) SapphireBlue else MaterialTheme.colorScheme.onBackground,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 12.dp)
@@ -251,12 +348,76 @@ fun VoiceHomeScreen(
                 modifier = Modifier.padding(horizontal = 12.dp)
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Actionable Error + Retry Banner
+            AnimatedVisibility(visible = !aiError.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .testTag("home_error_banner")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = aiError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.ContentOrLtr),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = onDismissError,
+                                modifier = Modifier.testTag("home_dismiss_error_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss error",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        if (canRetry) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onRetryLastQuery,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError
+                                    ),
+                                    modifier = Modifier.testTag("home_retry_button")
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (isUrduUi) "دوبارہ کوشش کریں" else "Retry")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // Latest Response Card
             val displayText = streamingReply?.takeIf { it.isNotBlank() } ?: latestAssistantMessage?.text
             val displaySource = if (!streamingReply.isNullOrBlank()) "online_ai" else latestAssistantMessage?.source ?: "system_info"
-            val displayLang = latestAssistantMessage?.languageTag ?: "en"
+            val displayLang = latestAssistantMessage?.languageTag ?: "ur"
 
             AnimatedVisibility(
                 visible = !displayText.isNullOrBlank(),
@@ -329,10 +490,11 @@ fun VoiceHomeScreen(
                         }
                         Text(
                             text = displayText.orEmpty(),
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.ContentOrLtr),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 5,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -340,17 +502,35 @@ fun VoiceHomeScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Quick Offline Command Chips
-            val quickChips = remember {
-                listOf(
-                    QuickChip("Time", Icons.Rounded.Schedule, "What time is it?"),
-                    QuickChip("Calc", Icons.Rounded.Calculate, "Calculate 15% of 2400"),
-                    QuickChip("Tasks", Icons.Rounded.TaskAlt, "Show my tasks"),
-                    QuickChip("Alarm", Icons.Rounded.Alarm, "Set alarm for 7:00 AM"),
-                    QuickChip("Memory", Icons.Rounded.Psychology, "What do you remember about me?"),
-                    QuickChip("Settings", Icons.Rounded.Settings, "Open Wi-Fi settings"),
-                    QuickChip("Files", Icons.Rounded.FolderOpen, "Find file")
-                )
+            // Quick Command Chips (Natural Pakistani Urdu smart commands)
+            val quickChips = remember(isUrduUi) {
+                if (isUrduUi) {
+                    listOf(
+                        QuickChip("اردو موڈ", Icons.Rounded.Translate, "Baby, Urdu mein mujh se baat karo"),
+                        QuickChip("سرچ", Icons.Rounded.Search, "Baby, internet par search karo Pakistan weather today"),
+                        QuickChip("ایپ بناؤ", Icons.Rounded.Code, "Baby, mere liye aik Android app banao"),
+                        QuickChip("کیلکولیٹر", Icons.Rounded.Calculate, "Baby, calculator kholo"),
+                        QuickChip("الارم", Icons.Rounded.Alarm, "صبح 7 بجے کا الارم لگاؤ"),
+                        QuickChip("کام", Icons.Rounded.TaskAlt, "میرے ٹاسک دکھاؤ"),
+                        QuickChip("یادداشت", Icons.Rounded.Psychology, "میرے بارے میں کیا یاد ہے؟"),
+                        QuickChip("وقت", Icons.Rounded.Schedule, "ابھی کیا وقت ہوا ہے؟"),
+                        QuickChip("سیٹنگز", Icons.Rounded.Settings, "Open Wi-Fi settings"),
+                        QuickChip("فائل", Icons.Rounded.FolderOpen, "فائل ڈھونڈو")
+                    )
+                } else {
+                    listOf(
+                        QuickChip("Urdu", Icons.Rounded.Translate, "Baby, Urdu mein mujh se baat karo"),
+                        QuickChip("Search", Icons.Rounded.Search, "Baby, internet par search karo Pakistan weather today"),
+                        QuickChip("App", Icons.Rounded.Code, "Baby, mere liye aik Android app banao"),
+                        QuickChip("Calc", Icons.Rounded.Calculate, "Baby, calculator kholo"),
+                        QuickChip("Alarm", Icons.Rounded.Alarm, "Set alarm for 7:00 AM"),
+                        QuickChip("Tasks", Icons.Rounded.TaskAlt, "Show my tasks"),
+                        QuickChip("Memory", Icons.Rounded.Psychology, "What do you remember about me?"),
+                        QuickChip("Time", Icons.Rounded.Schedule, "What time is it?"),
+                        QuickChip("Settings", Icons.Rounded.Settings, "Open Wi-Fi settings"),
+                        QuickChip("Files", Icons.Rounded.FolderOpen, "Find file")
+                    )
+                }
             }
 
             Row(
@@ -416,7 +596,12 @@ fun VoiceHomeScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = if (micActive) "Tap to stop" else "Tap to talk in Urdu, Roman Urdu, or English",
+                text = when {
+                    micActive && isUrduUi -> "روکنے کے لیے دبائیں"
+                    micActive -> "Tap to stop"
+                    isUrduUi -> "اردو، رومن اردو یا انگلش میں بولنے کے لیے مائیک دبائیں"
+                    else -> "Tap to talk in Urdu, Roman Urdu, or English"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -430,7 +615,7 @@ fun VoiceHomeScreen(
                 onValueChange = { inputText = it },
                 placeholder = {
                     Text(
-                        "Type a command or ask Baby AI...",
+                        if (isUrduUi) "اردو یا انگلش میں پیغام لکھیں..." else "Type a command or ask Baby AI...",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
